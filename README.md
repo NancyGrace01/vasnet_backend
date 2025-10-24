@@ -15,4 +15,3 @@ earn points, and win rewards.
 - Django & Django REST Framework
 - PostgreSQL (Railway)
 - Paystack API
-
