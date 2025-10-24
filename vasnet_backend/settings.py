@@ -82,9 +82,21 @@ WSGI_APPLICATION = 'vasnet_backend.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
+
+DATABASE_URL = os.getenv('DATABASE_URL')
+
+# Convert from bytes if needed
+if isinstance(DATABASE_URL, bytes):
+    DATABASE_URL = DATABASE_URL.decode()
+
+# Raise clear error if missing
+if not DATABASE_URL:
+    raise Exception("DATABASE_URL is not set. Please add it in Railway Variables.")
+
 DATABASES = {
-     'default': dj_database_url.parse(os.getenv('DATABASE_URL'), conn_max_age=600)
+    'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600)
 }
+
 
 
 # Password validation
