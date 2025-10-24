@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: vasnet-backend
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn vasnet_backend.wsgi:application
+    postDeployCommand: python manage.py migrate
