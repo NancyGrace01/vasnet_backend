@@ -5,7 +5,7 @@ from rest_framework_simplejwt.views import (
     TokenObtainPairView,
     TokenRefreshView,
 )
-from .views import RegisterView
+from . import views
 
 
 router = routers.DefaultRouter()
@@ -19,9 +19,6 @@ router.register(r'winners', WinnerViewSet)
 
 urlpatterns = [
     path('', include(router.urls)),
-    path('auth/register/', RegisterView.as_view(), name='register'),
-    path('auth/login/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('auth/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('signup/', views.signup, name='signup'),
+    path('login/', views.login, name='login'),
 ]
-
-

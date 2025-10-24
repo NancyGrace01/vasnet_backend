@@ -16,9 +16,21 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from rest_framework import routers
+from core import views 
+
+router = routers.DefaultRouter()
+router.register(r'games', views.GameViewSet)
+router.register(r'categories', views.CategoryViewSet)
+router.register(r'questions', views.QuestionViewSet)
+router.register(r'users', views.UserViewSet)
+router.register(r'transactions', views.TransactionViewSet)
+router.register(r'leaderboard', views.LeaderboardViewSet)
+router.register(r'winners', views.WinnerViewSet)
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('api/', include('core.urls')),  #this line connects the core API
+    path('api/', include(router.urls)),
+    path('api/', include('core.urls')), 
 ]
 

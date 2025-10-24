@@ -25,11 +25,9 @@ class QuestionSerializer(serializers.ModelSerializer):
 
 
 class UserSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True)
-
     class Meta:
         model = User
-        fields = ['id', 'username', 'phone', 'password', 'wallet_points', 'total_points', 'current_game']
+        fields = ['id', 'username', 'email', 'phone', 'wallet_points', 'total_points', 'current_game', 'is_admin']
 
 
 class TransactionSerializer(serializers.ModelSerializer):

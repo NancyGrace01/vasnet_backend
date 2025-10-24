@@ -1,14 +1,15 @@
 import os
 import requests
 from django.conf import settings
-from rest_framework import viewsets, permissions, generics
-from rest_framework.decorators import action
+from rest_framework import viewsets, permissions, generics, status
+from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 from .models import *
 from .serializers import *
 from rest_framework.permissions import AllowAny
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
+from django.contrib.auth import get_user_model
 from datetime import timedelta
 from .utils import handle_exception
 
@@ -43,14 +44,39 @@ def send_payout(winner):
 
 
 
-class RegisterView(generics.CreateAPIView):
-    queryset = User.objects.all()
-    permission_classes = (AllowAny,)
-    serializer_class = UserSerializer
+User = get_user_model()
 
-    def perform_create(self, serializer):
-        password = serializer.validated_data.get('password')
-        serializer.save(password=make_password(password))
+@api_view(['POST'])
+def signup(request):
+    username = request.data.get('username')
+    email = request.data.get('email')
+    phone = request.data.get('phone')
+
+    if not all([username, email, phone]):
+        return Response({'error': 'All fields are required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    if User.objects.filter(phone=phone).exists():
+        return Response({'error': 'User with this phone number already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    user = User.objects.create(username=username, email=email, phone=phone)
+    serializer = UserSerializer(user)
+    return Response({'message': 'User created successfully.', 'user': serializer.data}, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+def login(request):
+    phone = request.data.get('phone')
+
+    if not phone:
+        return Response({'error': 'Phone number is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        user = User.objects.get(phone=phone)
+        serializer = UserSerializer(user)
+        return Response({'message': 'Login successful.', 'user': serializer.data}, status=status.HTTP_200_OK)
+    except User.DoesNotExist:
+        return Response({'error': 'No user found with that phone number.'}, status=status.HTTP_404_NOT_FOUND)
+
 
 
 # -----------------------------
