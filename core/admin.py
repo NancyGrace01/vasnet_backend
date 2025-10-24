@@ -1,3 +1,61 @@
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.core.management import call_command
+from .models import *
 
-# Register your models here.
+@admin.register(Game)
+class GameAdmin(admin.ModelAdmin):
+    list_display = ('name', 'domain')
+    search_fields = ('name',)
+
+@admin.register(User)
+class UserAdmin(admin.ModelAdmin):
+    list_display = ('username', 'phone', 'wallet_points', 'total_points', 'current_game')
+    search_fields = ('username', 'phone')
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ('name', 'game')
+    list_filter = ('game',)
+
+@admin.register(Question)
+class QuestionAdmin(admin.ModelAdmin):
+    list_display = ('text', 'category', 'difficulty', 'points')
+    list_filter = ('category', 'difficulty')
+    search_fields = ('text',)
+
+@admin.register(Transaction)
+class TransactionAdmin(admin.ModelAdmin):
+    list_display = ('user', 'type', 'points_added', 'amount', 'status', 'created_at')
+    list_filter = ('type', 'status')
+    
+
+
+@admin.register(Leaderboard)
+class LeaderboardAdmin(admin.ModelAdmin):
+    list_display = ('user', 'game', 'points', 'week', 'month')
+    actions = ['reset_leaderboards']
+
+    def reset_leaderboards(self, request, queryset):
+        call_command('reset_leaderboards')
+        messages.success(request, "Leaderboards reset successfully!")
+    reset_leaderboards.short_description = "Reset all leaderboards"
+    
+    
+
+@admin.register(Winner)
+class WinnerAdmin(admin.ModelAdmin):
+    list_display = ('user', 'game', 'points', 'reward_type', 'reward_status', 'created_at')
+    list_filter = ('reward_type', 'reward_status')
+    actions = ['mark_as_paid', 'run_leaderboard_reset']
+
+    def mark_as_paid(self, request, queryset):
+        queryset.update(reward_status='Paid')
+        messages.success(request, "Selected winners marked as Paid.")
+    mark_as_paid.short_description = "Mark selected winners as Paid"
+
+    def run_leaderboard_reset(self, request, queryset):
+        call_command('reset_leaderboards')
+        messages.success(request, "Leaderboard reset and winners archived.")
+    run_leaderboard_reset.short_description = "Reset Leaderboard & Archive Winners"
+
+

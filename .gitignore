@@ -1,3 +1,19 @@
-"vas/" 
-"__pycache__/" 
-".env" 
+# Virtual environment
+vas/
+venv/
+
+# Cache folders
+__pycache__/
+
+# Environment secrets
+.env
+
+# Logs & backups
+logs/
+data/
+*.log
+*.json
+
+# OS/system files
+.DS_Store
+Thumbs.db

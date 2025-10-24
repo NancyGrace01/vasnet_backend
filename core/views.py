@@ -1,3 +1,218 @@
-from django.shortcuts import render
+import os
+import requests
+from django.conf import settings
+from rest_framework import viewsets, permissions, generics
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from .models import *
+from .serializers import *
+from rest_framework.permissions import AllowAny
+from django.contrib.auth.hashers import make_password
+from django.utils import timezone
+from datetime import timedelta
+from .utils import handle_exception
 
-# Create your views here.
+
+
+PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY')
+
+def send_payout(winner):
+    """Trigger Paystack transfer"""
+    headers = {
+        "Authorization": f"Bearer {PAYSTACK_SECRET_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    payload = {
+        "source": "balance",
+        "reason": f"{winner.reward_type} reward for {winner.user.username}",
+        "amount": winner.points * 10,  # Example conversion: 10 NGN per point
+        "recipient": "RCP_tbd"  # Replace with your verified recipient ID later
+    }
+
+    response = requests.post(
+        "https://api.paystack.co/transfer", json=payload, headers=headers)
+
+    if response.status_code == 200:
+        data = response.json()
+        winner.reward_status = 'Paid'
+        winner.payout_ref = data.get('data', {}).get('reference', '')
+        winner.save()
+        return True
+    return False
+
+
+
+class RegisterView(generics.CreateAPIView):
+    queryset = User.objects.all()
+    permission_classes = (AllowAny,)
+    serializer_class = UserSerializer
+
+    def perform_create(self, serializer):
+        password = serializer.validated_data.get('password')
+        serializer.save(password=make_password(password))
+
+
+# -----------------------------
+# Game ViewSet
+# -----------------------------
+class GameViewSet(viewsets.ModelViewSet):
+    queryset = Game.objects.all()
+    serializer_class = GameSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+
+# -----------------------------
+# Category ViewSet
+# -----------------------------
+class CategoryViewSet(viewsets.ModelViewSet):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        game_name = self.request.query_params.get('game')
+        if game_name:
+            return Category.objects.filter(game__name__icontains=game_name)
+        return super().get_queryset()
+
+
+# -----------------------------
+# Question ViewSet
+# -----------------------------
+
+class QuestionViewSet(viewsets.ModelViewSet):
+    queryset = Question.objects.all()
+    serializer_class = QuestionSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def get_queryset(self):
+        category_name = self.request.query_params.get('category')
+        difficulty = self.request.query_params.get('difficulty')
+
+        qs = Question.objects.all()
+        if category_name:
+            qs = qs.filter(category__name__icontains=category_name)
+        if difficulty:
+            qs = qs.filter(difficulty__iexact=difficulty)
+        return qs
+
+    # Custom endpoint to answer a question
+    @action(detail=True, methods=['post'])
+    def answer(self, request, pk=None):
+        """Check answer, update score + wallet + leaderboard"""
+        question = self.get_object()
+        user_id = request.data.get('user_id')
+        selected_option = request.data.get('answer')
+
+        if not user_id or not selected_option:
+            return handle_exception("User not found", 404)
+
+        try:
+            user = User.objects.get(id=user_id)
+        except User.DoesNotExist:
+            return handle_exception("User not found", 404)
+
+        # Deduct points based on difficulty
+        cost_map = {'Easy': 50, 'Medium': 100, 'Hard': 150}
+        cost = cost_map.get(question.difficulty, 50)
+
+        if user.wallet_points < cost:
+            return Response({"error": "Insufficient wallet points"}, status=400)
+
+        user.wallet_points -= cost
+
+        # Check answer correctness
+        if selected_option == question.correct_option:
+            gain_map = {'Easy': 5, 'Medium': 10, 'Hard': 15}
+            gain = gain_map.get(question.difficulty, 5)
+            user.total_points += gain
+
+            # Update leaderboard
+            now = timezone.now()
+            week_num = now.isocalendar()[1]
+            month_num = now.month
+            lb, _ = Leaderboard.objects.get_or_create(
+                user=user,
+                game=question.category.game,
+                week=week_num,
+                month=month_num,
+                defaults={'points': 0}
+            )
+            lb.points += gain
+            lb.save()
+
+            user.save()
+            return Response({"message": "Correct!", "points_awarded": gain, "wallet_balance": user.wallet_points})
+        else:
+            user.save()
+            return Response({"message": "Wrong answer!", "wallet_balance": user.wallet_points})
+
+
+# -----------------------------
+# User ViewSet
+# -----------------------------
+
+class UserViewSet(viewsets.ModelViewSet):
+    queryset = User.objects.all()
+    serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    @action(detail=True, methods=['get'])
+    def wallet(self, request, pk=None):
+        user = self.get_object()
+        return Response({"wallet_points": user.wallet_points})
+
+# -----------------------------
+# Transaction ViewSet
+# -----------------------------
+
+class TransactionViewSet(viewsets.ModelViewSet):
+    queryset = Transaction.objects.all()
+    serializer_class = TransactionSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+# -----------------------------
+# Leaderboard ViewSet
+# -----------------------------
+   
+class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Leaderboard.objects.all()
+    serializer_class = LeaderboardSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def get_queryset(self):
+        """Filter leaderboard by game and time period"""
+        qs = Leaderboard.objects.all()
+        game = self.request.query_params.get('game')
+        period = self.request.query_params.get('period')  # weekly or monthly
+
+        if game:
+            qs = qs.filter(game__name__icontains=game)
+
+        now = timezone.now()
+        if period == "weekly":
+            week_num = now.isocalendar()[1]
+            qs = qs.filter(week=week_num)
+        elif period == "monthly":
+            qs = qs.filter(month=now.month)
+
+        return qs.order_by('-points')[:10]  # top 10 players
+    
+# -----------------------------
+# Winner ViewSet
+# -----------------------------
+
+class WinnerViewSet(viewsets.ModelViewSet):
+    queryset = Winner.objects.all()
+    serializer_class = WinnerSerializer
+    permission_classes = [permissions.AllowAny]
+
+    @action(detail=True, methods=['post'])
+    def mark_paid(self, request, pk=None):
+        winner = self.get_object()
+        winner.reward_status = 'Paid'
+        winner.save()
+        return Response({"message": f"{winner.user.username}'s reward marked as paid"})
+
+

@@ -17,8 +17,10 @@ from dotenv import load_dotenv
 import dj_database_url
 load_dotenv()  # loads .env file if present
 
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
 
 
 # Quick-start development settings - unsuitable for production
@@ -44,6 +46,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'core',
+    # 'django_crontab',
 ]
 
 MIDDLEWARE = [
@@ -124,3 +127,54 @@ STATIC_URL = 'static/'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+AUTH_USER_MODEL = 'core.User'
+
+# -----------------------------
+# REST FRAMEWORK SETTINGS
+# -----------------------------
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.AllowAny',
+    ),
+}
+
+# -----------------------------
+# Leaderboard auto-reset schedule
+# -----------------------------
+# CRONJOBS = [
+#     # Every Monday at 00:01 → weekly reset
+#     ('1 0 * * MON', 'django.core.management.call_command', ['reset_leaderboards']),
+    
+#     # 1st day of every month at 00:05 → monthly reset
+#     ('5 0 1 * *', 'django.core.management.call_command', ['reset_leaderboards']),
+# ]
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'file': {
+            'level': 'INFO',
+            'class': 'logging.FileHandler',
+            'filename': os.path.join(BASE_DIR, 'logs', 'vasnet.log'),
+
+        },
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['file'],
+            'level': 'INFO',
+            'propagate': True,
+        },
+        'core': {
+            'handlers': ['file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
+
