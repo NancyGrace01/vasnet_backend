@@ -85,7 +85,7 @@ def login(request):
 class GameViewSet(viewsets.ModelViewSet):
     queryset = Game.objects.all()
     serializer_class = GameSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    # permission_classes = [permissions.IsAuthenticated]
 
 
 # -----------------------------
@@ -94,7 +94,7 @@ class GameViewSet(viewsets.ModelViewSet):
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    permission_classes = [permissions.IsAuthenticated]
+    # permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         game_name = self.request.query_params.get('game')
@@ -110,7 +110,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
 class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
-    permission_classes = [permissions.AllowAny]
+    # permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
         category_name = self.request.query_params.get('category')
@@ -182,7 +182,7 @@ class QuestionViewSet(viewsets.ModelViewSet):
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all()
     serializer_class = UserSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    # permission_classes = [permissions.IsAuthenticated]
 
     @action(detail=True, methods=['get'])
     def wallet(self, request, pk=None):
@@ -196,7 +196,7 @@ class UserViewSet(viewsets.ModelViewSet):
 class TransactionViewSet(viewsets.ModelViewSet):
     queryset = Transaction.objects.all()
     serializer_class = TransactionSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    # permission_classes = [permissions.IsAuthenticated]
     
 # -----------------------------
 # Leaderboard ViewSet
@@ -205,7 +205,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
 class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Leaderboard.objects.all()
     serializer_class = LeaderboardSerializer
-    permission_classes = [permissions.AllowAny]
+    # permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
         """Filter leaderboard by game and time period"""
@@ -232,7 +232,7 @@ class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
 class WinnerViewSet(viewsets.ModelViewSet):
     queryset = Winner.objects.all()
     serializer_class = WinnerSerializer
-    permission_classes = [permissions.AllowAny]
+    # permission_classes = [permissions.AllowAny]
 
     @action(detail=True, methods=['post'])
     def mark_paid(self, request, pk=None):
