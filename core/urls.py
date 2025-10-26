@@ -21,4 +21,6 @@ urlpatterns = [
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),
+    path('seed/', views.seed_data, name='seed_data'),
+
 ]

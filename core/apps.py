@@ -1,6 +1,8 @@
 from django.apps import AppConfig
 from django.core.management import call_command
 import os
+import threading
+import time
 
 
 class CoreConfig(AppConfig):
@@ -9,16 +11,20 @@ class CoreConfig(AppConfig):
 
     def ready(self):
         """
-        Automatically load seed data (db.json) if running on Render and the DB is empty.
-        This runs once during startup and only if Game table has no data.
+        Auto-load db.json seed only on Render, after migrations.
         """
-        try:
-            # Only attempt auto-load on Render deployment
-            if os.environ.get("RENDER") == "true":
-                from core.models import Game
-                if Game.objects.count() == 0:
-                    print("🌱 Loading initial seed data from db.json ...")
-                    call_command('loaddata', 'db.json')
-                    print("✅ Seed data successfully loaded!")
-        except Exception as e:
-            print(f"⚠️ Seed data load skipped or failed: {e}")
+        def load_seed_data():
+            time.sleep(5)  # wait 5 seconds to ensure DB is ready
+            try:
+                if os.environ.get("RENDER") == "true":
+                    from core.models import Game
+                    if Game.objects.count() == 0:
+                        print("🌱 Loading seed data from db.json...")
+                        call_command('loaddata', os.path.join(os.getcwd(), 'db.json'))
+                        print("✅ Seed data successfully loaded!")
+                    else:
+                        print("ℹ️ Seed data already present. Skipping.")
+            except Exception as e:
+                print(f"⚠️ Seed load skipped or failed: {e}")
+
+        threading.Thread(target=load_seed_data).start()

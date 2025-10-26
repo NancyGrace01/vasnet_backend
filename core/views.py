@@ -12,7 +12,17 @@ from django.utils import timezone
 from django.contrib.auth import get_user_model
 from datetime import timedelta
 from .utils import handle_exception
+from django.core.management import call_command
 
+
+@api_view(['POST'])
+def seed_data(request):
+    """Manual fallback to load db.json remotely"""
+    try:
+        call_command('loaddata', os.path.join(os.getcwd(), 'db.json'))
+        return Response({"message": "✅ Seed data loaded successfully."})
+    except Exception as e:
+        return Response({"error": str(e)}, status=500)
 
 
 PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY')
