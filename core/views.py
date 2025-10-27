@@ -82,28 +82,9 @@ def login(request):
 # -----------------------------
 # Game ViewSet
 # -----------------------------
-# -----------------------------
-# Question ViewSet
-# -----------------------------
-class QuestionViewSet(viewsets.ModelViewSet):
-    queryset = Question.objects.all()
-    serializer_class = QuestionSerializer
-
-    def get_queryset(self):
-        category_id = self.request.query_params.get('category')
-        difficulty = self.request.query_params.get('difficulty')
-
-        qs = Question.objects.all()
-
-        if category_id:
-            # Filter by ID (since frontend sends ?category=1)
-            qs = qs.filter(category__id=category_id)
-
-        if difficulty:
-            qs = qs.filter(difficulty__iexact=difficulty)
-
-        return qs
-
+class GameViewSet(viewsets.ModelViewSet):
+    queryset = Game.objects.all()
+    serializer_class = GameSerializer
 
 
 # -----------------------------
@@ -128,69 +109,94 @@ class CategoryViewSet(viewsets.ModelViewSet):
 class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
-    # permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
-        category_name = self.request.query_params.get('category')
-        difficulty = self.request.query_params.get('difficulty')
+        category_param = self.request.query_params.get("category")
+        difficulty = self.request.query_params.get("difficulty")
 
         qs = Question.objects.all()
-        if category_name:
-            qs = qs.filter(category__name__icontains=category_name)
+
+        # ✅ Defensive check for category (convert safely to int if possible)
+        if category_param:
+            try:
+                category_id = int(category_param)
+                qs = qs.filter(category__id=category_id)
+            except (ValueError, TypeError):
+                # if it's not a number, fallback to name-based filter
+                qs = qs.filter(category__name__icontains=category_param)
+
         if difficulty:
             qs = qs.filter(difficulty__iexact=difficulty)
+
         return qs
 
-    # Custom endpoint to answer a question
-    @action(detail=True, methods=['post'])
-    def answer(self, request, pk=None):
-        """Check answer, update score + wallet + leaderboard"""
-        question = self.get_object()
-        user_id = request.data.get('user_id')
-        selected_option = request.data.get('answer')
 
-        if not user_id or not selected_option:
-            return handle_exception("User not found", 404)
+# class QuestionViewSet(viewsets.ModelViewSet):
+#     queryset = Question.objects.all()
+#     serializer_class = QuestionSerializer
+#     # permission_classes = [permissions.AllowAny]
 
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
-            return handle_exception("User not found", 404)
+#     def get_queryset(self):
+#         category_name = self.request.query_params.get('category')
+#         difficulty = self.request.query_params.get('difficulty')
 
-        # Deduct points based on difficulty
-        cost_map = {'Easy': 50, 'Medium': 100, 'Hard': 150}
-        cost = cost_map.get(question.difficulty, 50)
+#         qs = Question.objects.all()
+#         if category_name:
+#             qs = qs.filter(category__name__icontains=category_name)
+#         if difficulty:
+#             qs = qs.filter(difficulty__iexact=difficulty)
+#         return qs
 
-        if user.wallet_points < cost:
-            return Response({"error": "Insufficient wallet points"}, status=400)
+#     # Custom endpoint to answer a question
+#     @action(detail=True, methods=['post'])
+#     def answer(self, request, pk=None):
+#         """Check answer, update score + wallet + leaderboard"""
+#         question = self.get_object()
+#         user_id = request.data.get('user_id')
+#         selected_option = request.data.get('answer')
 
-        user.wallet_points -= cost
+#         if not user_id or not selected_option:
+#             return handle_exception("User not found", 404)
 
-        # Check answer correctness
-        if selected_option == question.correct_option:
-            gain_map = {'Easy': 5, 'Medium': 10, 'Hard': 15}
-            gain = gain_map.get(question.difficulty, 5)
-            user.total_points += gain
+#         try:
+#             user = User.objects.get(id=user_id)
+#         except User.DoesNotExist:
+#             return handle_exception("User not found", 404)
 
-            # Update leaderboard
-            now = timezone.now()
-            week_num = now.isocalendar()[1]
-            month_num = now.month
-            lb, _ = Leaderboard.objects.get_or_create(
-                user=user,
-                game=question.category.game,
-                week=week_num,
-                month=month_num,
-                defaults={'points': 0}
-            )
-            lb.points += gain
-            lb.save()
+#         # Deduct points based on difficulty
+#         cost_map = {'Easy': 50, 'Medium': 100, 'Hard': 150}
+#         cost = cost_map.get(question.difficulty, 50)
 
-            user.save()
-            return Response({"message": "Correct!", "points_awarded": gain, "wallet_balance": user.wallet_points})
-        else:
-            user.save()
-            return Response({"message": "Wrong answer!", "wallet_balance": user.wallet_points})
+#         if user.wallet_points < cost:
+#             return Response({"error": "Insufficient wallet points"}, status=400)
+
+#         user.wallet_points -= cost
+
+#         # Check answer correctness
+#         if selected_option == question.correct_option:
+#             gain_map = {'Easy': 5, 'Medium': 10, 'Hard': 15}
+#             gain = gain_map.get(question.difficulty, 5)
+#             user.total_points += gain
+
+#             # Update leaderboard
+#             now = timezone.now()
+#             week_num = now.isocalendar()[1]
+#             month_num = now.month
+#             lb, _ = Leaderboard.objects.get_or_create(
+#                 user=user,
+#                 game=question.category.game,
+#                 week=week_num,
+#                 month=month_num,
+#                 defaults={'points': 0}
+#             )
+#             lb.points += gain
+#             lb.save()
+
+#             user.save()
+#             return Response({"message": "Correct!", "points_awarded": gain, "wallet_balance": user.wallet_points})
+#         else:
+#             user.save()
+#             return Response({"message": "Wrong answer!", "wallet_balance": user.wallet_points})
 
 
 # -----------------------------

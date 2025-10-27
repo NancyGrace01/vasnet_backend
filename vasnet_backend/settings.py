@@ -32,7 +32,7 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = ["vasnet-backend.onrender.com", "localhost", "127.0.0.1"]
+ALLOWED_HOSTS = ['127.0.0.1', 'localhost', 'vasnet-backend.onrender.com']
 
 
 # Application definition
@@ -95,9 +95,11 @@ if isinstance(DATABASE_URL, bytes):
 if not DATABASE_URL:
     raise Exception("DATABASE_URL is not set. Please add it in Railway Variables.")
 
+
 DATABASES = {
-    'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600)
+    'default': dj_database_url.parse(os.environ.get('DATABASE_URL'), conn_max_age=600)
 }
+
 
 
 
@@ -189,7 +191,7 @@ CORS_ALLOWED_ORIGINS = [
 ]
 
 CORS_ALLOW_CREDENTIALS = True
-CORS_REPLACE_HTTPS_REFERER = True
+# CORS_REPLACE_HTTPS_REFERER = True
 
 CORS_ALLOW_HEADERS = [
     "authorization",
