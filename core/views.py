@@ -82,10 +82,28 @@ def login(request):
 # -----------------------------
 # Game ViewSet
 # -----------------------------
-class GameViewSet(viewsets.ModelViewSet):
-    queryset = Game.objects.all()
-    serializer_class = GameSerializer
-    # permission_classes = [permissions.IsAuthenticated]
+# -----------------------------
+# Question ViewSet
+# -----------------------------
+class QuestionViewSet(viewsets.ModelViewSet):
+    queryset = Question.objects.all()
+    serializer_class = QuestionSerializer
+
+    def get_queryset(self):
+        category_id = self.request.query_params.get('category')
+        difficulty = self.request.query_params.get('difficulty')
+
+        qs = Question.objects.all()
+
+        if category_id:
+            # Filter by ID (since frontend sends ?category=1)
+            qs = qs.filter(category__id=category_id)
+
+        if difficulty:
+            qs = qs.filter(difficulty__iexact=difficulty)
+
+        return qs
+
 
 
 # -----------------------------
