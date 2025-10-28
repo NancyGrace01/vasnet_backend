@@ -19,3 +19,5 @@ data/
 Thumbs.db
 
 !db.json
+!seed_data.json
+!seed_data_utf8.json

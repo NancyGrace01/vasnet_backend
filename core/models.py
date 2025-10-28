@@ -101,15 +101,6 @@ class Leaderboard(models.Model):
     def __str__(self):
         return f"{self.user.username} - {self.game.name} ({self.points} pts)"
 
-# class Winner(models.Model):
-#     user = models.ForeignKey(User, on_delete=models.CASCADE)
-#     game = models.ForeignKey(Game, on_delete=models.CASCADE)
-#     reward_type = models.CharField(max_length=20, default='Weekly')
-#     points = models.IntegerField()
-#     date_awarded = models.DateTimeField(auto_now_add=True)
-
-#     def __str__(self):
-#         return f"{self.user.username} - {self.reward_type} Winner"
     
 class Winner(models.Model):
     REWARD_TYPES = [
@@ -126,4 +117,20 @@ class Winner(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.reward_type} ({self.points} pts)"
+
+
+
+class RewardHistory(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="reward_history")
+    description = models.CharField(max_length=255)  # e.g. "Correct answer bonus", "Signup bonus", etc.
+    points_earned = models.IntegerField(default=0)
+    points_spent = models.IntegerField(default=0)
+    balance_after = models.IntegerField(default=0)  # user.reward_points after transaction
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.user.username} - {self.description} ({self.created_at.date()})"
 

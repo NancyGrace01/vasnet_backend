@@ -1,6 +1,6 @@
 from django.urls import path, include
 from rest_framework import routers
-from .views import GameViewSet, CategoryViewSet, QuestionViewSet, UserViewSet, TransactionViewSet, LeaderboardViewSet, WinnerViewSet
+from .views import *
 from rest_framework_simplejwt.views import (
     TokenObtainPairView,
     TokenRefreshView,
@@ -16,6 +16,8 @@ router.register(r'users', UserViewSet, basename='user')
 router.register(r'transactions', TransactionViewSet)
 router.register(r'leaderboard', LeaderboardViewSet)
 router.register(r'winners', WinnerViewSet)
+router.register(r'reward-history', RewardHistoryViewSet, basename='reward-history')
+
 
 urlpatterns = [
     path('', include(router.urls)),

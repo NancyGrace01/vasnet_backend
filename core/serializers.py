@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Game, Category, Question, User, Transaction, Leaderboard, Winner
+from .models import *
 
 
 class GameSerializer(serializers.ModelSerializer):
@@ -56,4 +56,11 @@ class WinnerSerializer(serializers.ModelSerializer):
         model = Winner
         fields = ['id', 'user', 'game', 'points', 'reward_type',
                   'reward_status', 'payout_ref', 'created_at']
+
+
+
+class RewardHistorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RewardHistory
+        fields = "__all__"
 

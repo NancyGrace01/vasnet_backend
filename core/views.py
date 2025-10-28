@@ -256,6 +256,15 @@ class UserViewSet(viewsets.ModelViewSet):
             difficulty="Signup Bonus",
             created_at=timezone.now(),
         )
+        
+        RewardHistory.objects.create(
+            user=user,
+            description="Signup Bonus",
+            points_earned=300,
+            points_spent=0,
+            balance_after=user.reward_points
+        )
+
 
 
     @action(detail=True, methods=['get'])
@@ -298,6 +307,15 @@ class UserViewSet(viewsets.ModelViewSet):
         user.wallet_points += points_to_add
         user.reward_points += points_to_add  # optional (sync with total rewards)
         user.save()
+        
+        RewardHistory.objects.create(
+            user=user,
+            description=f"Wallet top-up of ₦{amount}",
+            points_earned=points_to_add,
+            points_spent=0,
+            balance_after=user.reward_points
+        )
+
 
         Transaction.objects.create(
             user=user,
@@ -373,6 +391,15 @@ class UserViewSet(viewsets.ModelViewSet):
         # Increase total gameplay points
         user.reward_points += points_gained
         user.save()
+        
+        RewardHistory.objects.create(
+            user=user,
+            description=f"Completed game session ({difficulty if hasattr(self, 'difficulty') else 'N/A'})",
+            points_earned=points_gained,
+            points_spent=rp_spent,
+            balance_after=user.reward_points
+        )
+
 
         # Log final game summary transaction
         Transaction.objects.create(
@@ -399,7 +426,6 @@ class UserViewSet(viewsets.ModelViewSet):
 class TransactionViewSet(viewsets.ModelViewSet):
     queryset = Transaction.objects.all()
     serializer_class = TransactionSerializer
-    # permission_classes = [permissions.IsAuthenticated]
     
 # -----------------------------
 # Leaderboard ViewSet
@@ -408,7 +434,6 @@ class TransactionViewSet(viewsets.ModelViewSet):
 class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Leaderboard.objects.all()
     serializer_class = LeaderboardSerializer
-    # permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
         """Filter leaderboard by game and time period"""
@@ -435,7 +460,6 @@ class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
 class WinnerViewSet(viewsets.ModelViewSet):
     queryset = Winner.objects.all()
     serializer_class = WinnerSerializer
-    # permission_classes = [permissions.AllowAny]
 
     @action(detail=True, methods=['post'])
     def mark_paid(self, request, pk=None):
@@ -445,3 +469,19 @@ class WinnerViewSet(viewsets.ModelViewSet):
         return Response({"message": f"{winner.user.username}'s reward marked as paid"})
 
 
+# -----------------------------
+# RewardHistory ViewSet
+# -----------------------------
+
+class RewardHistoryViewSet(viewsets.ModelViewSet):
+    queryset = RewardHistory.objects.all()
+    serializer_class = RewardHistorySerializer
+
+    def get_queryset(self):
+        """
+        Optionally filter by user ID (?user=<id>).
+        """
+        user_id = self.request.query_params.get("user")
+        if user_id:
+            return RewardHistory.objects.filter(user_id=user_id).order_by("-created_at")
+        return RewardHistory.objects.all()
