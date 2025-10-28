@@ -25,8 +25,9 @@ class QuestionAdmin(admin.ModelAdmin):
 
 @admin.register(Transaction)
 class TransactionAdmin(admin.ModelAdmin):
-    list_display = ('user', 'type', 'points_added', 'amount', 'status', 'created_at')
-    list_filter = ('type', 'status')
+    list_display = ['user', 'score', 'difficulty', 'game', 'created_at']
+    list_filter = ['difficulty', 'game']
+    search_fields = ['user__username', 'game']
     
 
 

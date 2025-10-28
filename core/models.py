@@ -72,22 +72,16 @@ class Question(models.Model):
 # 5.  Transaction
 # -----------------------------
 class Transaction(models.Model):
-    TRANSACTION_TYPES = [
-        ('Topup', 'Topup'),
-        ('Bonus', 'Bonus'),
-        ('Deduction', 'Deduction'),
-        ('Reward', 'Reward'),
-    ]
-
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
-    amount = models.FloatField(default=0.0)
-    points_added = models.IntegerField(default=0)
-    type = models.CharField(max_length=20, choices=TRANSACTION_TYPES)
-    status = models.CharField(max_length=20, default='Success')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="transactions")
+    game = models.CharField(max_length=50, null=True, blank=True)
+    category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True)
+    difficulty = models.CharField(max_length=20, null=True, blank=True)
+    score = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"{self.user} - {self.type} ({self.points_added}pts)"
+        return f"{self.user.username} - {self.score} RP ({self.difficulty})"
+
 
 
 # -----------------------------
