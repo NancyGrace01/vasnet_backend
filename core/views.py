@@ -132,78 +132,20 @@ class QuestionViewSet(viewsets.ModelViewSet):
         return qs
 
 
-# class QuestionViewSet(viewsets.ModelViewSet):
-#     queryset = Question.objects.all()
-#     serializer_class = QuestionSerializer
-#     # permission_classes = [permissions.AllowAny]
-
-#     def get_queryset(self):
-#         category_name = self.request.query_params.get('category')
-#         difficulty = self.request.query_params.get('difficulty')
-
-#         qs = Question.objects.all()
-#         if category_name:
-#             qs = qs.filter(category__name__icontains=category_name)
-#         if difficulty:
-#             qs = qs.filter(difficulty__iexact=difficulty)
-#         return qs
-
-#     # Custom endpoint to answer a question
-#     @action(detail=True, methods=['post'])
-#     def answer(self, request, pk=None):
-#         """Check answer, update score + wallet + leaderboard"""
-#         question = self.get_object()
-#         user_id = request.data.get('user_id')
-#         selected_option = request.data.get('answer')
-
-#         if not user_id or not selected_option:
-#             return handle_exception("User not found", 404)
-
-#         try:
-#             user = User.objects.get(id=user_id)
-#         except User.DoesNotExist:
-#             return handle_exception("User not found", 404)
-
-#         # Deduct points based on difficulty
-#         cost_map = {'Easy': 50, 'Medium': 100, 'Hard': 150}
-#         cost = cost_map.get(question.difficulty, 50)
-
-#         if user.wallet_points < cost:
-#             return Response({"error": "Insufficient wallet points"}, status=400)
-
-#         user.wallet_points -= cost
-
-#         # Check answer correctness
-#         if selected_option == question.correct_option:
-#             gain_map = {'Easy': 5, 'Medium': 10, 'Hard': 15}
-#             gain = gain_map.get(question.difficulty, 5)
-#             user.total_points += gain
-
-#             # Update leaderboard
-#             now = timezone.now()
-#             week_num = now.isocalendar()[1]
-#             month_num = now.month
-#             lb, _ = Leaderboard.objects.get_or_create(
-#                 user=user,
-#                 game=question.category.game,
-#                 week=week_num,
-#                 month=month_num,
-#                 defaults={'points': 0}
-#             )
-#             lb.points += gain
-#             lb.save()
-
-#             user.save()
-#             return Response({"message": "Correct!", "points_awarded": gain, "wallet_balance": user.wallet_points})
-#         else:
-#             user.save()
-#             return Response({"message": "Wrong answer!", "wallet_balance": user.wallet_points})
-
 
 # -----------------------------
 # User ViewSet
 # -----------------------------
 
+
+from datetime import timedelta
+from django.utils import timezone
+from django.db.models import Sum, Q
+from rest_framework import viewsets, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from .models import User, Transaction, RewardHistory
+from .serializers import UserSerializer
 
 class UserViewSet(viewsets.ModelViewSet):
     serializer_class = UserSerializer
@@ -238,7 +180,18 @@ class UserViewSet(viewsets.ModelViewSet):
 
         return queryset
 
+    # 🧩 Helper function to log reward history
+    def log_reward(self, user, description, points_earned=0, points_spent=0):
+        """Create RewardHistory records automatically."""
+        RewardHistory.objects.create(
+            user=user,
+            description=description,
+            points_earned=points_earned,
+            points_spent=points_spent,
+            balance_after=user.wallet_points,
+        )
 
+    # 🪙 Signup bonus
     def perform_create(self, serializer):
         """
         Automatically credit 300 RP to wallet and reward balance at signup.
@@ -248,7 +201,7 @@ class UserViewSet(viewsets.ModelViewSet):
         user.reward_points = 300
         user.save()
 
-        # Optional: record welcome transaction
+        # Record welcome transaction
         Transaction.objects.create(
             user=user,
             score=300,
@@ -256,17 +209,11 @@ class UserViewSet(viewsets.ModelViewSet):
             difficulty="Signup Bonus",
             created_at=timezone.now(),
         )
-        
-        RewardHistory.objects.create(
-            user=user,
-            description="Signup Bonus",
-            points_earned=300,
-            points_spent=0,
-            balance_after=user.reward_points
-        )
 
+        # Log to Reward History
+        self.log_reward(user, "Signup Bonus", points_earned=300)
 
-
+    # 💰 Wallet & Rewards balance endpoint
     @action(detail=True, methods=['get'])
     def wallet(self, request, pk=None):
         """
@@ -278,7 +225,7 @@ class UserViewSet(viewsets.ModelViewSet):
             "reward_points": user.reward_points
         })
 
-
+    # 💵 Top-up wallet endpoint
     @action(detail=True, methods=['post'])
     def topup(self, request, pk=None):
         """
@@ -305,18 +252,10 @@ class UserViewSet(viewsets.ModelViewSet):
         points_to_add = amount * 10
 
         user.wallet_points += points_to_add
-        user.reward_points += points_to_add  # optional (sync with total rewards)
+        user.reward_points += points_to_add  # Optional: sync with total rewards
         user.save()
-        
-        RewardHistory.objects.create(
-            user=user,
-            description=f"Wallet top-up of ₦{amount}",
-            points_earned=points_to_add,
-            points_spent=0,
-            balance_after=user.reward_points
-        )
 
-
+        # Record transaction
         Transaction.objects.create(
             user=user,
             score=points_to_add,
@@ -325,13 +264,16 @@ class UserViewSet(viewsets.ModelViewSet):
             created_at=timezone.now(),
         )
 
+        # Log to reward history
+        self.log_reward(user, f"Wallet Top-up (₦{amount})", points_earned=points_to_add)
+
         return Response({
             "message": f"Wallet credited with {points_to_add} RP.",
             "wallet_points": user.wallet_points,
             "reward_points": user.reward_points
         }, status=status.HTTP_200_OK)
 
-
+    # 🔻 Deduct RP when answering questions
     @action(detail=True, methods=['post'])
     def deduct_wallet(self, request, pk=None):
         """
@@ -356,7 +298,7 @@ class UserViewSet(viewsets.ModelViewSet):
         user.wallet_points -= amount
         user.save()
 
-        # Log the deduction transaction
+        # Record transaction
         Transaction.objects.create(
             user=user,
             score=-amount,
@@ -365,12 +307,15 @@ class UserViewSet(viewsets.ModelViewSet):
             created_at=timezone.now(),
         )
 
+        # Log to reward history
+        self.log_reward(user, "Question Attempt Deduction", points_spent=amount)
+
         return Response({
             "message": f"{amount} RP deducted successfully.",
             "wallet_points": user.wallet_points
         }, status=status.HTTP_200_OK)
 
-
+    # 🎯 Update after gameplay
     @action(detail=True, methods=['post'])
     def update_wallet(self, request, pk=None):
         """
@@ -391,17 +336,8 @@ class UserViewSet(viewsets.ModelViewSet):
         # Increase total gameplay points
         user.reward_points += points_gained
         user.save()
-        
-        RewardHistory.objects.create(
-            user=user,
-            description=f"Completed game session ({difficulty if hasattr(self, 'difficulty') else 'N/A'})",
-            points_earned=points_gained,
-            points_spent=rp_spent,
-            balance_after=user.reward_points
-        )
 
-
-        # Log final game summary transaction
+        # Log final game transaction
         Transaction.objects.create(
             user=user,
             score=points_gained,
@@ -410,6 +346,9 @@ class UserViewSet(viewsets.ModelViewSet):
             created_at=timezone.now(),
         )
 
+        # Log to reward history
+        self.log_reward(user, f"Game Completed ({rp_spent} RP spent)", points_earned=points_gained, points_spent=rp_spent)
+
         return Response({
             "message": "Game results recorded successfully.",
             "points_gained": points_gained,
@@ -417,6 +356,7 @@ class UserViewSet(viewsets.ModelViewSet):
             "wallet_points": user.wallet_points,
             "reward_points": user.reward_points
         }, status=status.HTTP_200_OK)
+
 
 
 # -----------------------------
