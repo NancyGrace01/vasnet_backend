@@ -4,7 +4,7 @@ from django.conf import settings
 from rest_framework import viewsets, permissions, generics, status
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
-from .models import *
+from core.models import *
 from django.db.models import Sum, Q
 from .serializers import *
 from rest_framework.permissions import AllowAny
@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.contrib.auth import get_user_model
 from datetime import timedelta
 from .utils import handle_exception
+from django.db import IntegrityError
 
 
 
@@ -48,20 +49,30 @@ def send_payout(winner):
 User = get_user_model()
 
 @api_view(['POST'])
-def signup(request):
+def signup(request): 
     username = request.data.get('username')
     email = request.data.get('email')
     phone = request.data.get('phone')
 
+    # 🧩 Validate inputs
     if not all([username, email, phone]):
         return Response({'error': 'All fields are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
+    # 🧩 Check for duplicates
     if User.objects.filter(phone=phone).exists():
         return Response({'error': 'User with this phone number already exists.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    user = User.objects.create(username=username, email=email, phone=phone)
-    serializer = UserSerializer(user)
-    return Response({'message': 'User created successfully.', 'user': serializer.data}, status=status.HTTP_201_CREATED)
+    if User.objects.filter(email=email).exists():
+        return Response({'error': 'User with this email already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        user = User.objects.create(username=username, email=email, phone=phone)
+        serializer = UserSerializer(user)
+        return Response({'message': 'User created successfully.', 'user': serializer.data}, status=status.HTTP_201_CREATED)
+
+    except IntegrityError:
+        return Response({'error': 'A user with these details already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
 
 
 @api_view(['POST'])
@@ -136,16 +147,6 @@ class QuestionViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # User ViewSet
 # -----------------------------
-
-
-from datetime import timedelta
-from django.utils import timezone
-from django.db.models import Sum, Q
-from rest_framework import viewsets, status
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from .models import User, Transaction, RewardHistory
-from .serializers import UserSerializer
 
 class UserViewSet(viewsets.ModelViewSet):
     serializer_class = UserSerializer
@@ -277,36 +278,36 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def deduct_wallet(self, request, pk=None):
         """
-        Deduct RP from the user's wallet when answering a question.
-        Example: {"amount": 50}
+        Deduct Reward Points (RP) from user's wallet.
+        Example body: {"amount": 50}
         """
         user = self.get_object()
-        amount = request.data.get("amount", 0)
+        amount = request.data.get("amount")
 
         try:
             amount = int(amount)
         except (ValueError, TypeError):
-            return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Invalid amount value"}, status=status.HTTP_400_BAD_REQUEST)
 
         if amount <= 0:
             return Response({"error": "Amount must be greater than zero"}, status=status.HTTP_400_BAD_REQUEST)
 
         if user.wallet_points < amount:
-            return Response({"error": "Insufficient RP balance"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Insufficient wallet balance"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Deduct RP
+        # Deduct from wallet
         user.wallet_points -= amount
         user.save()
 
-        # Record transaction
+        # Log transaction
         Transaction.objects.create(
             user=user,
-            score=-amount,
-            category=None,
+            score=-amount,  # Negative for deduction
             difficulty="RP Deduction",
+            category=None,
             created_at=timezone.now(),
         )
-
+        
         # Log to reward history
         self.log_reward(user, "Question Attempt Deduction", points_spent=amount)
 
@@ -314,6 +315,9 @@ class UserViewSet(viewsets.ModelViewSet):
             "message": f"{amount} RP deducted successfully.",
             "wallet_points": user.wallet_points
         }, status=status.HTTP_200_OK)
+
+            
+
 
     # 🎯 Update after gameplay
     @action(detail=True, methods=['post'])
