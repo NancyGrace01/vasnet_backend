@@ -215,7 +215,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         user = serializer.save()
         user.wallet_points = 300
-        user.reward_points = 300
+        # user.reward_points = 300
         user.save()
 
         # Record welcome transaction
@@ -269,7 +269,7 @@ class UserViewSet(viewsets.ModelViewSet):
         points_to_add = amount * 10
 
         user.wallet_points += points_to_add
-        user.reward_points += points_to_add  # Optional: sync with total rewards
+        # user.reward_points += points_to_add  # Optional: sync with total rewards
         user.save()
 
         # Record transaction
@@ -286,8 +286,8 @@ class UserViewSet(viewsets.ModelViewSet):
 
         return Response({
             "message": f"Wallet credited with {points_to_add} RP.",
-            "wallet_points": user.wallet_points,
-            "reward_points": user.reward_points
+            "wallet_points": user.wallet_points
+            # "reward_points": user.reward_points
         }, status=status.HTTP_200_OK)
 
     # 🔻 Deduct RP when answering questions
@@ -354,7 +354,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({"error": "Invalid data provided"}, status=status.HTTP_400_BAD_REQUEST)
 
         # Increase total gameplay points
-        user.reward_points += points_gained
+        user.wallwt_points += points_gained
         user.save()
 
         # Log final game transaction
@@ -373,8 +373,8 @@ class UserViewSet(viewsets.ModelViewSet):
             "message": "Game results recorded successfully.",
             "points_gained": points_gained,
             "rp_spent": rp_spent,
-            "wallet_points": user.wallet_points,
-            "reward_points": user.reward_points
+            "wallet_points": user.wallet_points
+            # "reward_points": user.reward_points
         }, status=status.HTTP_200_OK)
 
 

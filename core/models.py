@@ -125,7 +125,7 @@ class RewardHistory(models.Model):
     description = models.CharField(max_length=255)  # e.g. "Correct answer bonus", "Signup bonus", etc.
     points_earned = models.IntegerField(default=0)
     points_spent = models.IntegerField(default=0)
-    balance_after = models.IntegerField(default=0)  # user.reward_points after transaction
+    balance_after = models.IntegerField(default=0)  # user.wallet_points after transaction
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
