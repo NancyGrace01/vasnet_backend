@@ -91,6 +91,22 @@ def login(request):
 
 
 
+@api_view(['GET'])
+def user_wallet(request, user_id):
+    try:
+        user = User.objects.get(pk=user_id)
+    except User.DoesNotExist:
+        return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    # 🪙 Return wallet points directly from User model
+    return Response({
+        "user_id": user.id,
+        "wallet_points": user.wallet_points,
+        "total_points": user.total_points
+    }, status=status.HTTP_200_OK)
+
+
+
 # -----------------------------
 # Game ViewSet
 # -----------------------------
