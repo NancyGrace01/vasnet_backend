@@ -193,7 +193,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 )
             ).order_by("-recent_points")
         else:
-            queryset = queryset.order_by("-reward_points")
+            queryset = queryset.order_by("wallet_points")
 
         return queryset
 
@@ -238,8 +238,8 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         user = self.get_object()
         return Response({
-            "wallet_points": user.wallet_points,
-            "reward_points": user.reward_points
+            "wallet_points": user.wallet_points
+            # "reward_points": user.reward_points
         })
 
     # 💵 Top-up wallet endpoint
