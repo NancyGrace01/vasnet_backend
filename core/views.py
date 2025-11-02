@@ -310,11 +310,11 @@ class UserViewSet(viewsets.ModelViewSet):
         except (ValueError, TypeError):
             return Response({"error": "Invalid data provided"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # ✅ Corrected field name here
+        # Only update earned points here. Do NOT deduct rp_spent again (deduct_wallet already did that per question)
         user.total_points += points_gained
-        user.wallet_points = max(user.wallet_points - rp_spent, 0)
         user.save()
 
+        # Log final game transaction
         Transaction.objects.create(
             user=user,
             score=points_gained,
@@ -322,6 +322,8 @@ class UserViewSet(viewsets.ModelViewSet):
             difficulty=f"Game Completed ({rp_spent} RP spent)",
             created_at=timezone.now(),
         )
+
+        # Log to reward history
         self.log_reward(
             user,
             f"Game Completed ({rp_spent} RP spent)",
@@ -336,6 +338,7 @@ class UserViewSet(viewsets.ModelViewSet):
             "wallet_points": user.wallet_points,
             "total_points": user.total_points
         })
+
 
 
 # -----------------------------
