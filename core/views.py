@@ -16,115 +16,115 @@ from .utils import handle_exception
 from django.db import IntegrityError
 
 
-class SubscriptionViewSet(viewsets.ViewSet):
+# class SubscriptionViewSet(viewsets.ViewSet):
 
-    @action(detail=False, methods=["post"])
-    def initialize_payment(self, request):
-        """
-        Starts a Paystack payment session for wallet top-up or subscription.
-        Body: { "user_id": 15, "plan": "daily", "amount": 100 }
-        """
-        user_id = request.data.get("user_id")
-        plan = request.data.get("plan")
-        amount = int(request.data.get("amount", 0))
+#     @action(detail=False, methods=["post"])
+#     def initialize_payment(self, request):
+#         """
+#         Starts a Paystack payment session for wallet top-up or subscription.
+#         Body: { "user_id": 15, "plan": "daily", "amount": 100 }
+#         """
+#         user_id = request.data.get("user_id")
+#         plan = request.data.get("plan")
+#         amount = int(request.data.get("amount", 0))
 
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
-            return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+#         try:
+#             user = User.objects.get(id=user_id)
+#         except User.DoesNotExist:
+#             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        if amount <= 0:
-            return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
+#         if amount <= 0:
+#             return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Paystack expects amount in kobo
-        paystack_amount = amount * 100
+#         # Paystack expects amount in kobo
+#         paystack_amount = amount * 100
 
-        headers = {
-            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
-            "Content-Type": "application/json",
-        }
-        data = {
-            "email": user.email,
-            "amount": paystack_amount,
-            "callback_url": f"{settings.FRONTEND_URL}/subscription/verify",
-        }
+#         headers = {
+#             "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+#             "Content-Type": "application/json",
+#         }
+#         data = {
+#             "email": user.email,
+#             "amount": paystack_amount,
+#             "callback_url": f"{settings.FRONTEND_URL}/subscription/verify",
+#         }
 
-        r = requests.post("https://api.paystack.co/transaction/initialize", headers=headers, json=data)
-        response_data = r.json()
+#         r = requests.post("https://api.paystack.co/transaction/initialize", headers=headers, json=data)
+#         response_data = r.json()
 
-        if r.status_code != 200:
-            return Response({"error": response_data}, status=status.HTTP_400_BAD_REQUEST)
+#         if r.status_code != 200:
+#             return Response({"error": response_data}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Save transaction record
-        Transaction.objects.create(
-            user=user,
-            score=0,
-            difficulty="Subscription Init",
-            category=None,
-            created_at=timezone.now(),
-        )
+#         # Save transaction record
+#         Transaction.objects.create(
+#             user=user,
+#             score=0,
+#             difficulty="Subscription Init",
+#             category=None,
+#             created_at=timezone.now(),
+#         )
 
-        # Optionally create a pending subscription
-        Subscription.objects.create(
-            user=user,
-            plan_type=plan,
-            amount=amount,
-            is_active=False,
-        )
+#         # Optionally create a pending subscription
+#         Subscription.objects.create(
+#             user=user,
+#             plan_type=plan,
+#             amount=amount,
+#             is_active=False,
+#         )
 
-        return Response(response_data, status=status.HTTP_200_OK)
+#         return Response(response_data, status=status.HTTP_200_OK)
 
-    @action(detail=False, methods=["get"])
-    def verify_payment(self, request):
-        """
-        Verify payment after Paystack redirects to callback.
-        Query param: reference=<ref>
-        """
-        reference = request.query_params.get("reference")
+#     @action(detail=False, methods=["get"])
+#     def verify_payment(self, request):
+#         """
+#         Verify payment after Paystack redirects to callback.
+#         Query param: reference=<ref>
+#         """
+#         reference = request.query_params.get("reference")
 
-        headers = {
-            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
-        }
+#         headers = {
+#             "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+#         }
 
-        r = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
-        response_data = r.json()
+#         r = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
+#         response_data = r.json()
 
-        if r.status_code != 200 or response_data["data"]["status"] != "success":
-            return Response({"error": "Payment verification failed"}, status=status.HTTP_400_BAD_REQUEST)
+#         if r.status_code != 200 or response_data["data"]["status"] != "success":
+#             return Response({"error": "Payment verification failed"}, status=status.HTTP_400_BAD_REQUEST)
 
-        email = response_data["data"]["customer"]["email"]
-        amount = response_data["data"]["amount"] // 100  # convert from kobo
+#         email = response_data["data"]["customer"]["email"]
+#         amount = response_data["data"]["amount"] // 100  # convert from kobo
 
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
-            return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+#         try:
+#             user = User.objects.get(email=email)
+#         except User.DoesNotExist:
+#             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Convert amount (₦) → RP (10:1 ratio)
-        rp_to_add = amount * 10
-        user.wallet_points += rp_to_add
-        user.save()
+#         # Convert amount (₦) → RP (10:1 ratio)
+#         rp_to_add = amount * 10
+#         user.wallet_points += rp_to_add
+#         user.save()
 
-        # Activate subscription
-        Subscription.objects.filter(user=user, is_active=False).update(
-            is_active=True,
-            expires_at=timezone.now() + timedelta(days=1 if "daily" in response_data["data"]["metadata"].get("plan", "") else 7)
-        )
+#         # Activate subscription
+#         Subscription.objects.filter(user=user, is_active=False).update(
+#             is_active=True,
+#             expires_at=timezone.now() + timedelta(days=1 if "daily" in response_data["data"]["metadata"].get("plan", "") else 7)
+#         )
 
-        Transaction.objects.create(
-            user=user,
-            score=rp_to_add,
-            category=None,
-            difficulty=f"Subscription Payment ₦{amount}",
-            created_at=timezone.now(),
-        )
+#         Transaction.objects.create(
+#             user=user,
+#             score=rp_to_add,
+#             category=None,
+#             difficulty=f"Subscription Payment ₦{amount}",
+#             created_at=timezone.now(),
+#         )
 
-        return Response({
-            "message": "Payment verified successfully!",
-            "wallet_points": user.wallet_points,
-            "amount_paid": amount,
-            "rp_added": rp_to_add,
-        }, status=status.HTTP_200_OK)
+#         return Response({
+#             "message": "Payment verified successfully!",
+#             "wallet_points": user.wallet_points,
+#             "amount_paid": amount,
+#             "rp_added": rp_to_add,
+#         }, status=status.HTTP_200_OK)
 
 
 
@@ -518,3 +518,118 @@ class RewardHistoryViewSet(viewsets.ModelViewSet):
         if user_id:
             return RewardHistory.objects.filter(user_id=user_id).order_by("-created_at")
         return RewardHistory.objects.all()
+    
+
+
+class SubscriptionViewSet(viewsets.ViewSet):
+    """
+    Handles Paystack payment initialization and verification for subscriptions.
+    """
+
+    @action(detail=False, methods=["post"])
+    def initialize_payment(self, request):
+        try:
+            user_id = request.data.get("user_id")
+            amount = int(request.data.get("amount"))
+            plan = request.data.get("plan", "daily")
+
+            if not user_id or not amount:
+                return Response({"error": "Missing user_id or amount"}, status=status.HTTP_400_BAD_REQUEST)
+
+            user = User.objects.filter(id=user_id).first()
+            if not user:
+                return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+            # Convert to kobo (Paystack expects amount in kobo)
+            paystack_amount = amount * 100
+
+            # Prepare payload
+            headers = {
+                "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+                "Content-Type": "application/json",
+            }
+
+            payload = {
+                "email": user.email or "testuser@example.com",
+                "amount": paystack_amount,
+                "callback_url": f"{settings.FRONTEND_URL}/subscription/verify",
+                "metadata": {
+                    "user_id": user.id,
+                    "plan": plan,
+                    "amount": amount,
+                },
+            }
+
+            # Send request to Paystack
+            response = requests.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers)
+            data = response.json()
+
+            if response.status_code != 200 or not data.get("status"):
+                return Response(
+                    {"error": "Paystack initialization failed", "details": data},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            return Response(data, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            print("🔥 Initialize payment error:", e)
+            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=False, methods=["get"])
+    def verify_payment(self, request):
+        try:
+            reference = request.query_params.get("reference")
+            if not reference:
+                return Response({"error": "Missing reference"}, status=status.HTTP_400_BAD_REQUEST)
+
+            headers = {"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"}
+            response = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
+            data = response.json()
+
+            if not data.get("status"):
+                return Response({"error": "Verification failed", "details": data}, status=status.HTTP_400_BAD_REQUEST)
+
+            metadata = data["data"]["metadata"]
+            user_id = metadata.get("user_id")
+            amount = metadata.get("amount")
+
+            user = User.objects.filter(id=user_id).first()
+            if not user:
+                return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+            # Credit RP to wallet (₦1 = 10 RP)
+            rp_added = amount * 10
+            user.wallet_points += rp_added
+            user.save()
+
+            # Log transaction
+            Transaction.objects.create(
+                user=user,
+                score=rp_added,
+                difficulty="Subscription Top-up",
+                category=None,
+                created_at=timezone.now(),
+            )
+
+            RewardHistory.objects.create(
+                user=user,
+                description=f"Subscription Top-up (₦{amount})",
+                points_earned=rp_added,
+                balance_after=user.wallet_points,
+            )
+
+            return Response(
+                {
+                    "message": "Payment verified successfully!",
+                    "wallet_points": user.wallet_points,
+                    "amount_paid": amount,
+                    "rp_added": rp_added,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        except Exception as e:
+            print("🔥 Verify payment error:", e)
+            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
