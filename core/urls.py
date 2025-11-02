@@ -17,6 +17,8 @@ router.register(r'transactions', TransactionViewSet)
 router.register(r'leaderboard', LeaderboardViewSet)
 router.register(r'winners', WinnerViewSet)
 router.register(r'reward-history', RewardHistoryViewSet, basename='reward-history')
+router.register(r'subscriptions', SubscriptionViewSet, basename='subscription')
+
 
 
 urlpatterns = [

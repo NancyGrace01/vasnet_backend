@@ -100,7 +100,10 @@ class Leaderboard(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.game.name} ({self.points} pts)"
-
+    
+# -----------------------------
+# 7.  Winner
+# -----------------------------
     
 class Winner(models.Model):
     REWARD_TYPES = [
@@ -119,6 +122,10 @@ class Winner(models.Model):
         return f"{self.user.username} - {self.reward_type} ({self.points} pts)"
 
 
+# -----------------------------
+# 8.  RewardHistory
+# -----------------------------
+
 
 class RewardHistory(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="reward_history")
@@ -134,3 +141,22 @@ class RewardHistory(models.Model):
     def __str__(self):
         return f"{self.user.username} - {self.description} ({self.created_at.date()})"
 
+
+# -----------------------------
+# 9.  Subscription
+# -----------------------------
+
+class Subscription(models.Model):
+    PLAN_CHOICES = [
+        ('daily', 'Daily'),
+        ('weekly', 'Weekly'),
+    ]
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    plan_type = models.CharField(max_length=10, choices=PLAN_CHOICES)
+    amount = models.PositiveIntegerField()
+    is_active = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"

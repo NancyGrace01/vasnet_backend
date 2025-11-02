@@ -16,33 +16,144 @@ from .utils import handle_exception
 from django.db import IntegrityError
 
 
+class SubscriptionViewSet(viewsets.ViewSet):
 
-PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY')
+    @action(detail=False, methods=["post"])
+    def initialize_payment(self, request):
+        """
+        Starts a Paystack payment session for wallet top-up or subscription.
+        Body: { "user_id": 15, "plan": "daily", "amount": 100 }
+        """
+        user_id = request.data.get("user_id")
+        plan = request.data.get("plan")
+        amount = int(request.data.get("amount", 0))
 
-def send_payout(winner):
-    """Trigger Paystack transfer"""
-    headers = {
-        "Authorization": f"Bearer {PAYSTACK_SECRET_KEY}",
-        "Content-Type": "application/json",
-    }
+        try:
+            user = User.objects.get(id=user_id)
+        except User.DoesNotExist:
+            return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-    payload = {
-        "source": "balance",
-        "reason": f"{winner.reward_type} reward for {winner.user.username}",
-        "amount": winner.points * 10,  # Example conversion: 10 NGN per point
-        "recipient": "RCP_tbd"  # Replace with your verified recipient ID later
-    }
+        if amount <= 0:
+            return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
 
-    response = requests.post(
-        "https://api.paystack.co/transfer", json=payload, headers=headers)
+        # Paystack expects amount in kobo
+        paystack_amount = amount * 100
 
-    if response.status_code == 200:
-        data = response.json()
-        winner.reward_status = 'Paid'
-        winner.payout_ref = data.get('data', {}).get('reference', '')
-        winner.save()
-        return True
-    return False
+        headers = {
+            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+            "Content-Type": "application/json",
+        }
+        data = {
+            "email": user.email,
+            "amount": paystack_amount,
+            "callback_url": f"{settings.FRONTEND_URL}/subscription/verify",
+        }
+
+        r = requests.post("https://api.paystack.co/transaction/initialize", headers=headers, json=data)
+        response_data = r.json()
+
+        if r.status_code != 200:
+            return Response({"error": response_data}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Save transaction record
+        Transaction.objects.create(
+            user=user,
+            score=0,
+            difficulty="Subscription Init",
+            category=None,
+            created_at=timezone.now(),
+        )
+
+        # Optionally create a pending subscription
+        Subscription.objects.create(
+            user=user,
+            plan_type=plan,
+            amount=amount,
+            is_active=False,
+        )
+
+        return Response(response_data, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["get"])
+    def verify_payment(self, request):
+        """
+        Verify payment after Paystack redirects to callback.
+        Query param: reference=<ref>
+        """
+        reference = request.query_params.get("reference")
+
+        headers = {
+            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+        }
+
+        r = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
+        response_data = r.json()
+
+        if r.status_code != 200 or response_data["data"]["status"] != "success":
+            return Response({"error": "Payment verification failed"}, status=status.HTTP_400_BAD_REQUEST)
+
+        email = response_data["data"]["customer"]["email"]
+        amount = response_data["data"]["amount"] // 100  # convert from kobo
+
+        try:
+            user = User.objects.get(email=email)
+        except User.DoesNotExist:
+            return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        # Convert amount (₦) → RP (10:1 ratio)
+        rp_to_add = amount * 10
+        user.wallet_points += rp_to_add
+        user.save()
+
+        # Activate subscription
+        Subscription.objects.filter(user=user, is_active=False).update(
+            is_active=True,
+            expires_at=timezone.now() + timedelta(days=1 if "daily" in response_data["data"]["metadata"].get("plan", "") else 7)
+        )
+
+        Transaction.objects.create(
+            user=user,
+            score=rp_to_add,
+            category=None,
+            difficulty=f"Subscription Payment ₦{amount}",
+            created_at=timezone.now(),
+        )
+
+        return Response({
+            "message": "Payment verified successfully!",
+            "wallet_points": user.wallet_points,
+            "amount_paid": amount,
+            "rp_added": rp_to_add,
+        }, status=status.HTTP_200_OK)
+
+
+
+# PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY')
+
+# def send_payout(winner):
+#     """Trigger Paystack transfer"""
+#     headers = {
+#         "Authorization": f"Bearer {PAYSTACK_SECRET_KEY}",
+#         "Content-Type": "application/json",
+#     }
+
+#     payload = {
+#         "source": "balance",
+#         "reason": f"{winner.reward_type} reward for {winner.user.username}",
+#         "amount": winner.points * 10,  # Example conversion: 10 NGN per point
+#         "recipient": "RCP_tbd"  # Replace with your verified recipient ID later
+#     }
+
+#     response = requests.post(
+#         "https://api.paystack.co/transfer", json=payload, headers=headers)
+
+#     if response.status_code == 200:
+#         data = response.json()
+#         winner.reward_status = 'Paid'
+#         winner.payout_ref = data.get('data', {}).get('reference', '')
+#         winner.save()
+#         return True
+#     return False
 
 
 
