@@ -27,7 +27,7 @@ class QuestionSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'phone', 'wallet_points', 'total_points', 'current_game', 'is_admin']
+        fields = ['id', 'username', 'email', 'phone', 'wallet_points', 'total_points', 'is_admin']
 
 
 class TransactionSerializer(serializers.ModelSerializer):

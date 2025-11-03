@@ -276,12 +276,17 @@ class QuestionViewSet(viewsets.ModelViewSet):
 # -----------------------------
 
 class UserViewSet(viewsets.ModelViewSet):
+    """
+    Handles user management, wallet operations, reward tracking,
+    and leaderboard functionality for Vasnet games.
+    """
+
     serializer_class = UserSerializer
 
     def get_queryset(self):
         """
-        Supports ?period=weekly or ?period=monthly for leaderboard.
-        Defaults to all-time leaderboard if no period provided.
+        Supports ?period=weekly or ?period=monthly for leaderboard filtering.
+        Defaults to all-time leaderboard sorted by total_points.
         """
         period = self.request.query_params.get("period")
         now = timezone.now()
@@ -295,6 +300,7 @@ class UserViewSet(viewsets.ModelViewSet):
                     filter=Q(transactions__created_at__gte=one_week_ago)
                 )
             ).order_by("-recent_points")
+
         elif period == "monthly":
             one_month_ago = now - timedelta(days=30)
             queryset = queryset.annotate(
@@ -303,12 +309,13 @@ class UserViewSet(viewsets.ModelViewSet):
                     filter=Q(transactions__created_at__gte=one_month_ago)
                 )
             ).order_by("-recent_points")
+
         else:
-            queryset = queryset.order_by("-wallet_points")
+            queryset = queryset.order_by("-total_points")
 
         return queryset
 
-    # 🧩 Helper: log reward transactions
+    # 🧩 Helper — logs all reward activities
     def log_reward(self, user, description, points_earned=0, points_spent=0):
         RewardHistory.objects.create(
             user=user,
@@ -318,12 +325,13 @@ class UserViewSet(viewsets.ModelViewSet):
             balance_after=user.wallet_points,
         )
 
-    # 🎁 Signup bonus: credit 300RP
+    # 🪙 On registration, auto-credit 300 coins
     def perform_create(self, serializer):
         user = serializer.save()
         user.wallet_points = 300
         user.save()
 
+        # Record welcome bonus
         Transaction.objects.create(
             user=user,
             score=300,
@@ -331,20 +339,27 @@ class UserViewSet(viewsets.ModelViewSet):
             difficulty="Signup Bonus",
             created_at=timezone.now(),
         )
+
         self.log_reward(user, "Signup Bonus", points_earned=300)
 
-    # 🪙 Get user's wallet balance
+    # 💰 View wallet balance
     @action(detail=True, methods=['get'])
     def wallet(self, request, pk=None):
         user = self.get_object()
         return Response({
             "wallet_points": user.wallet_points,
-            "total_points": user.total_points
+            "total_points": user.total_points,
         })
 
-    # 💳 Top-up wallet (₦1 = 10RP)
+    # 💵 Add funds (₦ → Coins conversion)
     @action(detail=True, methods=['post'])
     def topup(self, request, pk=None):
+        """
+        Convert Naira to coins and credit wallet.
+        Conversion rate: ₦1 = 10 Coins.
+        Minimum top-up: ₦100.
+        Example body: {"amount": 500}
+        """
         user = self.get_object()
         amount = request.data.get("amount")
 
@@ -354,36 +369,41 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
 
         if amount < 100:
-            return Response({"error": "Minimum top-up is ₦100"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Minimum top-up amount is ₦100"}, status=status.HTTP_400_BAD_REQUEST)
 
-        points_to_add = amount * 10
-        user.wallet_points += points_to_add
+        coins_to_add = amount * 10
+        user.wallet_points += coins_to_add
         user.save()
 
         Transaction.objects.create(
             user=user,
-            score=points_to_add,
+            score=coins_to_add,
             category=None,
             difficulty="Wallet Top-Up",
             created_at=timezone.now(),
         )
-        self.log_reward(user, f"Wallet Top-up (₦{amount})", points_earned=points_to_add)
+
+        self.log_reward(user, f"Wallet Top-up (₦{amount})", points_earned=coins_to_add)
 
         return Response({
-            "message": f"Wallet credited with {points_to_add} RP",
+            "message": f"Wallet credited with {coins_to_add} coins.",
             "wallet_points": user.wallet_points
-        })
+        }, status=status.HTTP_200_OK)
 
-    # 🔻 Deduct RP during gameplay
+    # 🔻 Deduct coins when answering questions
     @action(detail=True, methods=['post'])
     def deduct_wallet(self, request, pk=None):
+        """
+        Deduct coins from wallet when a user plays a question.
+        Example: {"amount": 15}
+        """
         user = self.get_object()
         amount = request.data.get("amount")
 
         try:
             amount = int(amount)
         except (ValueError, TypeError):
-            return Response({"error": "Invalid amount value"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
 
         if amount <= 0:
             return Response({"error": "Amount must be greater than zero"}, status=status.HTTP_400_BAD_REQUEST)
@@ -396,60 +416,51 @@ class UserViewSet(viewsets.ModelViewSet):
 
         Transaction.objects.create(
             user=user,
-            score=-amount,
-            difficulty="RP Deduction",
+            score=-amount,  # Negative for deduction
             category=None,
+            difficulty="Coin Deduction",
             created_at=timezone.now(),
         )
+
         self.log_reward(user, "Question Attempt Deduction", points_spent=amount)
 
         return Response({
-            "message": f"{amount} RP deducted successfully.",
+            "message": f"{amount} coins deducted successfully.",
             "wallet_points": user.wallet_points
-        })
+        }, status=status.HTTP_200_OK)
 
-    # 🎯 Update wallet and total points after game
+    # 🏆 Update leaderboard (reward points, not wallet)
     @action(detail=True, methods=['post'])
-    def update_wallet(self, request, pk=None):
+    def update_rewards(self, request, pk=None):
+        """
+        Add reward points to leaderboard after gameplay.
+        Example: {"points_gained": 50}
+        """
         user = self.get_object()
         points_gained = request.data.get("points_gained", 0)
-        rp_spent = request.data.get("rp_spent", 0)
 
         try:
             points_gained = int(points_gained)
-            rp_spent = int(rp_spent)
         except (ValueError, TypeError):
-            return Response({"error": "Invalid data provided"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Invalid points value"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Only update earned points here. Do NOT deduct rp_spent again (deduct_wallet already did that per question)
         user.total_points += points_gained
         user.save()
 
-        # Log final game transaction
         Transaction.objects.create(
             user=user,
             score=points_gained,
             category=None,
-            difficulty=f"Game Completed ({rp_spent} RP spent)",
+            difficulty="Game Reward",
             created_at=timezone.now(),
         )
 
-        # Log to reward history
-        self.log_reward(
-            user,
-            f"Game Completed ({rp_spent} RP spent)",
-            points_earned=points_gained,
-            points_spent=rp_spent
-        )
+        self.log_reward(user, f"Game Reward (+{points_gained} pts)", points_earned=points_gained)
 
         return Response({
-            "message": "Game results recorded successfully.",
-            "points_gained": points_gained,
-            "rp_spent": rp_spent,
-            "wallet_points": user.wallet_points,
+            "message": "Reward points updated successfully.",
             "total_points": user.total_points
-        })
-
+        }, status=status.HTTP_200_OK)
 
 
 # -----------------------------
