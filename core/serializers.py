@@ -24,12 +24,6 @@ class QuestionSerializer(serializers.ModelSerializer):
         fields = ['id', 'text', 'optionA', 'optionB', 'optionC', 'correct_option', 'difficulty', 'points', 'category']
 
 
-class UserSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ['id', 'username', 'email', 'phone', 'wallet_points', 'total_points', 'is_admin']
-
-
 class TransactionSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField()
 
@@ -38,13 +32,28 @@ class TransactionSerializer(serializers.ModelSerializer):
         fields = ['id', 'user', 'amount', 'points_added', 'type', 'status', 'created_at']
 
 
-class LeaderboardSerializer(serializers.ModelSerializer):
-    user = serializers.StringRelatedField()
-    game = serializers.StringRelatedField()
-
+class UserSerializer(serializers.ModelSerializer):
     class Meta:
-        model = Leaderboard
-        fields = ['id', 'user', 'game', 'points', 'week', 'month', 'created_at']
+        model = User
+        fields = [
+            "id",
+            "username",
+            "email",
+            "phone",
+            "wallet_points",   # coins in wallet
+            "total_points",    # reward/leaderboard points
+            "is_admin",        # admin flag
+        ]
+
+
+
+# class LeaderboardSerializer(serializers.ModelSerializer):
+#     user = serializers.StringRelatedField()
+#     game = serializers.StringRelatedField()
+
+#     class Meta:
+#         model = Leaderboard
+#         fields = ['id', 'user', 'game', 'points', 'week', 'month', 'created_at']
         
 
 

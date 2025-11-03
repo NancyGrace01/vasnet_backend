@@ -476,26 +476,48 @@ class TransactionViewSet(viewsets.ModelViewSet):
 # -----------------------------
    
 class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Leaderboard.objects.all()
-    serializer_class = LeaderboardSerializer
+    """
+    Leaderboard dynamically based on User.total_points (Reward Points)
+    Supports ?game= and ?period=weekly/monthly filters.
+    """
+    serializer_class = UserSerializer
 
     def get_queryset(self):
-        """Filter leaderboard by game and time period"""
-        qs = Leaderboard.objects.all()
-        game = self.request.query_params.get('game')
-        period = self.request.query_params.get('period')  # weekly or monthly
-
-        if game:
-            qs = qs.filter(game__name__icontains=game)
+        qs = User.objects.filter(is_active=True)
+        game = self.request.query_params.get("game")
+        period = self.request.query_params.get("period")
 
         now = timezone.now()
-        if period == "weekly":
-            week_num = now.isocalendar()[1]
-            qs = qs.filter(week=week_num)
-        elif period == "monthly":
-            qs = qs.filter(month=now.month)
 
-        return qs.order_by('-points')[:10]  # top 10 players
+        # 🕒 Filter by timeframe
+        if period == "weekly":
+            one_week_ago = now - timedelta(days=7)
+            qs = qs.annotate(
+                recent_points=Sum(
+                    "transactions__score",
+                    filter=Q(transactions__created_at__gte=one_week_ago)
+                )
+            ).order_by("-recent_points")
+
+        elif period == "monthly":
+            one_month_ago = now - timedelta(days=30)
+            qs = qs.annotate(
+                recent_points=Sum(
+                    "transactions__score",
+                    filter=Q(transactions__created_at__gte=one_month_ago)
+                )
+            ).order_by("-recent_points")
+
+        else:
+            # Default: All-time leaderboard
+            qs = qs.order_by("-total_points")
+
+        # Optional: filter by game if your transactions include it
+        if game:
+            qs = qs.filter(transactions__category__game__name__icontains=game)
+
+        return qs[:10]  # Top 10 players
+
     
 # -----------------------------
 # Winner ViewSet
