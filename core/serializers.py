@@ -40,9 +40,11 @@ class UserSerializer(serializers.ModelSerializer):
             "username",
             "email",
             "phone",
-            "wallet_points",   # coins in wallet
-            "total_points",    # reward/leaderboard points
-            "is_admin",        # admin flag
+            "wallet_points",
+            "total_points",
+            "bank_name",
+            "account_number",
+            "account_name",
         ]
 
 

@@ -461,6 +461,48 @@ class UserViewSet(viewsets.ModelViewSet):
             "message": "Reward points updated successfully.",
             "total_points": user.total_points
         }, status=status.HTTP_200_OK)
+        
+
+    @action(detail=True, methods=['get'])
+    def resolve_account(self, request, pk=None):
+        user = self.get_object()
+        bank_code = request.query_params.get("bank_code")
+        account_number = request.query_params.get("account_number")
+        if not bank_code or not account_number:
+            return Response({"error": "bank_code and account_number are required."}, status=400)
+
+        url = f"https://api.paystack.co/bank/resolve?account_number={account_number}&bank_code={bank_code}"
+        headers = {"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"}
+        resp = requests.get(url, headers=headers)
+        data = resp.json()
+        if not data.get("status"):
+            return Response({"error": "Could not resolve account."}, status=400)
+
+        account_name = data["data"]["account_name"]
+        return Response({"account_name": account_name})
+
+        
+        
+    @action(detail=True, methods=["post"])
+    def bank_details(self, request, pk=None):
+        user = self.get_object()
+        bank_name = request.data.get("bank_name")
+        account_number = request.data.get("account_number")
+        account_name = request.data.get("account_name")
+
+        if not all([bank_name, account_number, account_name]):
+            return Response(
+                {"error": "All fields are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user.bank_name = bank_name
+        user.account_number = account_number
+        user.account_name = account_name
+        user.save()
+
+        return Response({"message": "Bank details saved successfully!"})
+
 
 
 # -----------------------------

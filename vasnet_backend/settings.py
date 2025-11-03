@@ -29,6 +29,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 
+PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
@@ -161,16 +163,6 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 10,  # 10 players per page
 }
 
-# -----------------------------
-# Leaderboard auto-reset schedule
-# -----------------------------
-# CRONJOBS = [
-#     # Every Monday at 00:01 → weekly reset
-#     ('1 0 * * MON', 'django.core.management.call_command', ['reset_leaderboards']),
-    
-#     # 1st day of every month at 00:05 → monthly reset
-#     ('5 0 1 * *', 'django.core.management.call_command', ['reset_leaderboards']),
-# ]
 
 LOGGING = {
     'version': 1,
