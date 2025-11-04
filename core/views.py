@@ -603,29 +603,31 @@ class SubscriptionViewSet(viewsets.ViewSet):
     def initialize_payment(self, request):
         try:
             user_id = request.data.get("user_id")
-            amount = int(request.data.get("amount"))
+            amount = request.data.get("amount")
             plan = request.data.get("plan", "daily")
 
             if not user_id or not amount:
                 return Response({"error": "Missing user_id or amount"}, status=status.HTTP_400_BAD_REQUEST)
 
+            try:
+                amount = int(amount)
+            except ValueError:
+                return Response({"error": "Invalid amount format"}, status=status.HTTP_400_BAD_REQUEST)
+
             user = User.objects.filter(id=user_id).first()
             if not user:
                 return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-            # Convert to kobo (Paystack expects amount in kobo)
-            paystack_amount = amount * 100
+            if not settings.PAYSTACK_SECRET_KEY:
+                return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-            # Prepare payload
-            headers = {
-                "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
-                "Content-Type": "application/json",
-            }
+            paystack_amount = amount * 100
+            callback_url = f"{settings.FRONTEND_URL}/subscription/verify"
 
             payload = {
-                "email": user.email or "testuser@example.com",
+                "email": user.email or "testuser@vasnet.com",
                 "amount": paystack_amount,
-                "callback_url": f"{settings.FRONTEND_URL}/subscription/verify",
+                "callback_url": callback_url,
                 "metadata": {
                     "user_id": user.id,
                     "plan": plan,
@@ -633,10 +635,16 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 },
             }
 
-            # Send request to Paystack
-            response = requests.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers)
-            data = response.json()
+            headers = {
+                "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+                "Content-Type": "application/json",
+            }
 
+            print("🚀 Sending to Paystack:", payload)
+            response = requests.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers)
+            print("🔹 Paystack response:", response.text)
+
+            data = response.json()
             if response.status_code != 200 or not data.get("status"):
                 return Response(
                     {"error": "Paystack initialization failed", "details": data},
@@ -648,6 +656,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
         except Exception as e:
             print("🔥 Initialize payment error:", e)
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
     @action(detail=False, methods=["get"])
     def verify_payment(self, request):
