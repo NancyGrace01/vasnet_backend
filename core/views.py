@@ -1,4 +1,4 @@
-import os
+import os, random
 import requests
 from django.conf import settings
 from rest_framework import viewsets, permissions, generics, status
@@ -249,25 +249,23 @@ class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
 
+
     def get_queryset(self):
-        category_param = self.request.query_params.get("category")
+        category_id = self.request.query_params.get("category")
         difficulty = self.request.query_params.get("difficulty")
 
-        qs = Question.objects.all()
-
-        # ✅ Defensive check for category (convert safely to int if possible)
-        if category_param:
-            try:
-                category_id = int(category_param)
-                qs = qs.filter(category__id=category_id)
-            except (ValueError, TypeError):
-                # if it's not a number, fallback to name-based filter
-                qs = qs.filter(category__name__icontains=category_param)
-
+        queryset = Question.objects.all()
+        if category_id:
+         queryset = queryset.filter(category_id=category_id)
         if difficulty:
-            qs = qs.filter(difficulty__iexact=difficulty)
+         queryset = queryset.filter(difficulty__iexact=difficulty)
 
-        return qs
+         # ✅ Randomize order
+        queryset = list(queryset)
+        random.shuffle(queryset)
+
+        return queryset
+
 
 
 
