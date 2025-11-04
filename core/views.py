@@ -665,39 +665,53 @@ class SubscriptionViewSet(viewsets.ViewSet):
             if not reference:
                 return Response({"error": "Missing reference"}, status=status.HTTP_400_BAD_REQUEST)
 
-            headers = {"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"}
+            headers = {
+                "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
+                "Content-Type": "application/json",
+            }
+
+            # 🔍 Verify payment with Paystack
             response = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
             data = response.json()
 
-            if not data.get("status"):
+            if response.status_code != 200 or not data.get("status"):
                 return Response({"error": "Verification failed", "details": data}, status=status.HTTP_400_BAD_REQUEST)
 
-            metadata = data["data"]["metadata"]
+            # ✅ Extract metadata and main details
+            transaction_data = data.get("data", {})
+            metadata = transaction_data.get("metadata", {})
+
             user_id = metadata.get("user_id")
-            amount = metadata.get("amount")
+            plan = metadata.get("plan", "daily")
+            amount_kobo = int(transaction_data.get("amount", 0))
+            amount_naira = amount_kobo / 100  # Convert kobo → ₦
 
             user = User.objects.filter(id=user_id).first()
             if not user:
                 return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-            # Credit RP to wallet (₦1 = 10 RP)
-            rp_added = amount * 10
+            # 🪙 Conversion Rate: ₦1 = 10 RP
+            rp_added = int(amount_naira * 10)
+
+            # 💰 Credit wallet
             user.wallet_points += rp_added
             user.save()
 
-            # Log transaction
+            # 🧾 Record transaction
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
-                difficulty="Subscription Top-up",
+                difficulty=f"Subscription Top-up ({plan.title()})",
                 category=None,
                 created_at=timezone.now(),
             )
 
+            # 🎁 Record in reward history
             RewardHistory.objects.create(
                 user=user,
-                description=f"Subscription Top-up (₦{amount})",
+                description=f"Paystack top-up ({plan.title()} plan - ₦{amount_naira:,.0f})",
                 points_earned=rp_added,
+                points_spent=0,
                 balance_after=user.wallet_points,
             )
 
@@ -705,8 +719,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 {
                     "message": "Payment verified successfully!",
                     "wallet_points": user.wallet_points,
-                    "amount_paid": amount,
+                    "amount_paid": amount_naira,
                     "rp_added": rp_added,
+                    "plan": plan,
                 },
                 status=status.HTTP_200_OK,
             )
@@ -714,4 +729,5 @@ class SubscriptionViewSet(viewsets.ViewSet):
         except Exception as e:
             print("🔥 Verify payment error:", e)
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
