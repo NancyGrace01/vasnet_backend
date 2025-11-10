@@ -623,7 +623,8 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
             paystack_amount = amount * 100
-            callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscription/verify"
+            callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscriptions/verify_payment/"
+
 
 
             payload = {
