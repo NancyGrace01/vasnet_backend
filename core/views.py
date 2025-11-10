@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from datetime import timedelta
 from .utils import handle_exception
 from django.db import IntegrityError
+from django.shortcuts import redirect
 
 
 # class SubscriptionViewSet(viewsets.ViewSet):
@@ -622,7 +623,8 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
             paystack_amount = amount * 100
-            callback_url = f"{settings.FRONTEND_URL}/subscription/verify"
+            callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscription/verify"
+
 
             payload = {
                 "email": user.email or "testuser@vasnet.com",
@@ -670,43 +672,39 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 "Content-Type": "application/json",
             }
 
-            # 🔍 Verify payment with Paystack
+            # Verify payment with Paystack
             response = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
             data = response.json()
 
             if response.status_code != 200 or not data.get("status"):
                 return Response({"error": "Verification failed", "details": data}, status=status.HTTP_400_BAD_REQUEST)
 
-            # ✅ Extract metadata and main details
             transaction_data = data.get("data", {})
             metadata = transaction_data.get("metadata", {})
 
             user_id = metadata.get("user_id")
             plan = metadata.get("plan", "daily")
             amount_kobo = int(transaction_data.get("amount", 0))
-            amount_naira = amount_kobo / 100  # Convert kobo → ₦
+            amount_naira = amount_kobo / 100  # kobo → ₦
 
             user = User.objects.filter(id=user_id).first()
             if not user:
                 return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-            # 🪙 Conversion Rate: ₦1 = 10 RP
             rp_added = int(amount_naira * 10)
 
-            # 💰 Credit wallet
+            # Update wallet
             user.wallet_points += rp_added
             user.save()
 
-            # 🧾 Record transaction
+            # Log transaction
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
                 difficulty=f"Subscription Top-up ({plan.title()})",
-                category=None,
                 created_at=timezone.now(),
             )
 
-            # 🎁 Record in reward history
             RewardHistory.objects.create(
                 user=user,
                 description=f"Paystack top-up ({plan.title()} plan - ₦{amount_naira:,.0f})",
@@ -715,19 +713,13 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 balance_after=user.wallet_points,
             )
 
-            return Response(
-                {
-                    "message": "Payment verified successfully!",
-                    "wallet_points": user.wallet_points,
-                    "amount_paid": amount_naira,
-                    "rp_added": rp_added,
-                    "plan": plan,
-                },
-                status=status.HTTP_200_OK,
-            )
+            # ✅ Redirect back to frontend success page
+            success_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=success&amount={amount_naira}&rp={rp_added}"
+            return redirect(success_url)
 
         except Exception as e:
             print("🔥 Verify payment error:", e)
-            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            error_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=failed"
+            return redirect(error_url)
 
 
