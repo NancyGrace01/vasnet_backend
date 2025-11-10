@@ -655,9 +655,16 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
             return Response(data, status=status.HTTP_200_OK)
 
+        # except Exception as e:
+        #     print("🔥 Initialize payment error:", e)
+        #     return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        
         except Exception as e:
+            import traceback
             print("🔥 Initialize payment error:", e)
+            traceback.print_exc()  # ✅ this prints the full error trace in your backend console/logs
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
 
     @action(detail=False, methods=["get"])
