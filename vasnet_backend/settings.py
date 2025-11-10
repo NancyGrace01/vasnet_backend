@@ -32,6 +32,7 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 
+BACKEND_URL = os.getenv("BACKEND_URL", "https://vasnet-backend.onrender.com")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "https://vasnet-frontend.onrender.com")
 
 
