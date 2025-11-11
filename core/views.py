@@ -5,7 +5,7 @@ from rest_framework import viewsets, permissions, generics, status
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 from core.models import *
-from django.db.models import Sum, Q
+from django.db.models import Sum, Q, F, Value
 from .serializers import *
 from rest_framework.permissions import AllowAny
 from django.contrib.auth.hashers import make_password
@@ -15,6 +15,7 @@ from datetime import timedelta
 from .utils import handle_exception
 from django.db import IntegrityError
 from django.shortcuts import redirect
+from django.db.models.functions import Coalesce
 
 
 # class SubscriptionViewSet(viewsets.ViewSet):
@@ -515,49 +516,77 @@ class TransactionViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # Leaderboard ViewSet
 # -----------------------------
-   
+
 class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Leaderboard dynamically based on User.total_points (Reward Points)
+    Leaderboard dynamically based on Leaderboard model.
     Supports ?game= and ?period=weekly/monthly filters.
     """
     serializer_class = UserSerializer
 
     def get_queryset(self):
-        qs = User.objects.filter(is_active=True)
-        game = self.request.query_params.get("game")
+        game_name = self.request.query_params.get("game")
         period = self.request.query_params.get("period")
 
         now = timezone.now()
+        current_week = now.isocalendar()[1]
+        current_month = now.month
 
-        # 🕒 Filter by timeframe
-        if period == "weekly":
-            one_week_ago = now - timedelta(days=7)
-            qs = qs.annotate(
-                recent_points=Sum(
-                    "transactions__score",
-                    filter=Q(transactions__created_at__gte=one_week_ago)
-                )
-            ).order_by("-recent_points")
+        # 🧩 Base queryset: all active users
+        qs = User.objects.filter(is_active=True)
 
-        elif period == "monthly":
-            one_month_ago = now - timedelta(days=30)
-            qs = qs.annotate(
-                recent_points=Sum(
-                    "transactions__score",
-                    filter=Q(transactions__created_at__gte=one_month_ago)
-                )
-            ).order_by("-recent_points")
-
-        else:
-            # Default: All-time leaderboard
+        # 🏆 All-Time Leaderboard (uses User.total_points)
+        if not period or period == "all":
             qs = qs.order_by("-total_points")
 
-        # Optional: filter by game if your transactions include it
-        if game:
-            qs = qs.filter(transactions__category__game__name__icontains=game)
+        # 🕒 Weekly Leaderboard
+        elif period == "weekly":
+            leaderboard_entries = Leaderboard.objects.filter(
+                week=current_week
+            )
+            if game_name:
+                leaderboard_entries = leaderboard_entries.filter(game__name__icontains=game_name)
 
-        return qs[:10]  # Top 10 players
+            # Aggregate total weekly points per user
+            user_points = (
+                leaderboard_entries
+                .values("user")
+                .annotate(total_points=Sum("points"))
+                .order_by("-total_points")
+            )
+
+            user_ids = [u["user"] for u in user_points]
+            preserved_order = {uid: i for i, uid in enumerate(user_ids)}
+
+            qs = qs.filter(id__in=user_ids).annotate(
+                weekly_points=Sum("leaderboard__points", filter=Q(leaderboard__week=current_week))
+            ).order_by("-weekly_points")
+
+        # 📆 Monthly Leaderboard
+        elif period == "monthly":
+            leaderboard_entries = Leaderboard.objects.filter(
+                month=current_month
+            )
+            if game_name:
+                leaderboard_entries = leaderboard_entries.filter(game__name__icontains=game_name)
+
+            user_points = (
+                leaderboard_entries
+                .values("user")
+                .annotate(total_points=Sum("points"))
+                .order_by("-total_points")
+            )
+
+            user_ids = [u["user"] for u in user_points]
+            preserved_order = {uid: i for i, uid in enumerate(user_ids)}
+
+            qs = qs.filter(id__in=user_ids).annotate(
+                monthly_points=Sum("leaderboard__points", filter=Q(leaderboard__month=current_month))
+            ).order_by("-monthly_points")
+
+        return qs[:10]
+
+
 
     
 # -----------------------------
