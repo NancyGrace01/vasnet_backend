@@ -34,7 +34,7 @@ def signup(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     # Validate game
-    from models import Game
+    from core.models import Game
     try:
         game = Game.objects.get(name__iexact=game_slug)
     except Game.DoesNotExist:
@@ -71,7 +71,7 @@ def login(request):
         return Response({'error': 'Phone number and game are required.'},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    from models import Game
+    from core.models import Game
     try:
         game = Game.objects.get(name__iexact=game_slug)
     except Game.DoesNotExist:
