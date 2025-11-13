@@ -21,17 +21,29 @@ from django.db.models.functions import Coalesce
 
 User = get_user_model()
 
+import re
+
 @api_view(['POST'])
 def signup(request):
     username = request.data.get('username')
     email = request.data.get('email')
     phone = request.data.get('phone')
-    game_slug = request.data.get('game')  # 👈 receive game name or slug
+    game_slug = request.data.get('game')
 
     # 🧩 Validate inputs
     if not all([username, email, phone, game_slug]):
         return Response({'error': 'All fields (including game) are required.'},
                         status=status.HTTP_400_BAD_REQUEST)
+
+    # Nigerian Number Validation
+    # Must match 08012345678 (11 digits, starts with 0)
+    pattern = r"^0\d{10}$"   # e.g. 08012345678
+
+    if not re.fullmatch(pattern, phone):
+        return Response(
+            {'error': "Invalid phone number. Use the '08012345678' format."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
     # Validate game
     from core.models import Game
@@ -40,11 +52,14 @@ def signup(request):
     except Game.DoesNotExist:
         return Response({'error': f"Invalid game: {game_slug}"}, status=status.HTTP_400_BAD_REQUEST)
 
-    # Check for duplicates within the same game
+    # Check for duplicates within same game
     if User.objects.filter(phone=phone, current_game=game).exists():
-        return Response({'error': f'User with this phone already exists for {game.name}.'},
-                        status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {'error': f'User with this phone already exists for {game.name}.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
+    # Create user
     try:
         user = User.objects.create(
             username=username,
@@ -53,12 +68,15 @@ def signup(request):
             current_game=game
         )
         serializer = UserSerializer(user)
-        return Response({'message': 'User created successfully.', 'user': serializer.data},
-                        status=status.HTTP_201_CREATED)
+        return Response(
+            {'message': 'User created successfully.', 'user': serializer.data},
+            status=status.HTTP_201_CREATED
+        )
 
     except IntegrityError:
         return Response({'error': 'A user with these details already exists.'},
                         status=status.HTTP_400_BAD_REQUEST)
+
 
 
 
