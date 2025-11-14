@@ -73,5 +73,12 @@ class WinnerSerializer(serializers.ModelSerializer):
 class RewardHistorySerializer(serializers.ModelSerializer):
     class Meta:
         model = RewardHistory
-        fields = "__all__"
+        fields = [
+            "id",
+            "description",
+            "points_earned",
+            "points_spent",
+            "balance_after",
+            "created_at"
+        ]
 

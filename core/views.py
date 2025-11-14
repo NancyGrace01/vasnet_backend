@@ -332,38 +332,74 @@ class UserViewSet(viewsets.ModelViewSet):
             "wallet_points": user.wallet_points
         }, status=status.HTTP_200_OK)
 
-    # 🏆 Update leaderboard (reward points, not wallet)
+
     @action(detail=True, methods=['post'])
     def update_rewards(self, request, pk=None):
         """
         Add reward points to leaderboard after gameplay.
-        Example: {"points_gained": 50}
+        Example payload: {"points_gained": 50, "client_ref": "optional-unique-ref"}
+        The client_ref is optional; if provided we use it to deduplicate.
         """
         user = self.get_object()
         points_gained = request.data.get("points_gained", 0)
+        client_ref = request.data.get("client_ref", None)
 
         try:
             points_gained = int(points_gained)
         except (ValueError, TypeError):
             return Response({"error": "Invalid points value"}, status=status.HTTP_400_BAD_REQUEST)
 
-        user.total_points += points_gained
-        user.save()
+        # --- Idempotency protections ---
+        # 1) If client provided a client_ref, make sure we haven't already processed it
+        if client_ref:
+            if Transaction.objects.filter(user=user, metadata__client_ref=client_ref).exists():
+                return Response({"message": "Already processed"}, status=status.HTTP_200_OK)
 
-        Transaction.objects.create(
+        # 2) Fallback: if the same score was credited in the last X seconds, skip (protect duplicate calls)
+        recent_window = timezone.now() - timedelta(seconds=10)
+        if Transaction.objects.filter(
             user=user,
             score=points_gained,
-            category=None,
             difficulty="Game Reward",
-            created_at=timezone.now(),
-        )
+            created_at__gte=recent_window
+        ).exists():
+            return Response({"message": "Duplicate reward ignored"}, status=status.HTTP_200_OK)
 
-        self.log_reward(user, f"Game Reward (+{points_gained} pts)", points_earned=points_gained)
+        # Everything looks good — create transaction + log reward atomically
+        try:
+            with db_transaction.atomic():
+                # update total points (leaderboard)
+                user.total_points = (user.total_points or 0) + points_gained
+                user.save(update_fields=["total_points"])
+
+                # Create transaction — store client_ref in metadata if provided (assumes Transaction has metadata JSONField)
+                tx = Transaction.objects.create(
+                    user=user,
+                    score=points_gained,
+                    difficulty="Game Reward",
+                    category=None,
+                    created_at=timezone.now(),
+                    metadata={"client_ref": client_ref} if client_ref else {}
+                )
+
+                # Log reward history consistently
+                self.log_reward(
+                    user=user,
+                    description=f"Game Reward (+{points_gained} pts)",
+                    points_earned=points_gained,
+                    points_spent=0
+                )
+
+        except Exception as e:
+            # don't leak internal errors to client; log on server
+            print("🔥 update_rewards error:", e)
+            return Response({"error": "Failed to update rewards"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response({
             "message": "Reward points updated successfully.",
             "total_points": user.total_points
         }, status=status.HTTP_200_OK)
+
         
 
     @action(detail=True, methods=['get'])
