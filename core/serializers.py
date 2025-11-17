@@ -39,11 +39,21 @@ class QuestionSerializer(serializers.ModelSerializer):
 
 
 class TransactionSerializer(serializers.ModelSerializer):
-    user = serializers.StringRelatedField()
+    user_username = serializers.CharField(source="user.username", read_only=True)
+    category_name = serializers.CharField(source="category.name", read_only=True)
 
     class Meta:
         model = Transaction
-        fields = ['id', 'user', 'amount', 'points_added', 'type', 'status', 'created_at']
+        fields = [
+            "id",
+            "user_username",
+            "game",
+            "category_name",
+            "difficulty",
+            "amount",
+            "score",
+            "created_at",
+        ]
 
 
 class UserSerializer(serializers.ModelSerializer):

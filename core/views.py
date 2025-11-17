@@ -538,8 +538,28 @@ class UserViewSet(viewsets.ModelViewSet):
 # -----------------------------
 
 class TransactionViewSet(viewsets.ModelViewSet):
-    queryset = Transaction.objects.all()
+    queryset = Transaction.objects.all().order_by("-created_at")
     serializer_class = TransactionSerializer
+
+    def get_queryset(self):
+        queryset = Transaction.objects.all().order_by("-created_at")
+
+        # Filters
+        game = self.request.query_params.get("game")
+        q = self.request.query_params.get("q")
+
+        if game:
+            queryset = queryset.filter(game__iexact=game)
+
+        if q:
+            queryset = queryset.filter(
+                Q(user__username__icontains=q) |
+                Q(category__name__icontains=q) |
+                Q(difficulty__icontains=q)
+            )
+
+        return queryset
+
     
 # -----------------------------
 # Leaderboard ViewSet
