@@ -3,12 +3,12 @@ import requests
 import pandas as pd
 from django.conf import settings
 from rest_framework import viewsets, permissions, generics, status
-from rest_framework.decorators import action, api_view
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from core.models import *
 from django.db.models import Sum, Q, F, Value
 from .serializers import *
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
 from django.contrib.auth import get_user_model
@@ -122,6 +122,23 @@ def user_wallet(request, user_id):
         "wallet_points": user.wallet_points,
         "total_points": user.total_points
     }, status=status.HTTP_200_OK)
+    
+
+@api_view(['GET', 'PUT'])
+@permission_classes([IsAuthenticated])
+def system_settings(request):
+    settings_obj, created = SystemSettings.objects.get_or_create(id=1)
+
+    if request.method == 'GET':
+        serializer = SystemSettingsSerializer(settings_obj)
+        return Response(serializer.data)
+
+    if request.method == 'PUT':
+        serializer = SystemSettingsSerializer(settings_obj, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+        return Response(serializer.errors, status=400)
 
 
 # -----------------------------

@@ -168,3 +168,36 @@ class Subscription(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
+
+# -----------------------------
+# 10.  System Settings
+# -----------------------------
+
+class SystemSettings(models.Model):
+    # Only one row should exist
+    game_name = models.CharField(max_length=150, default="My Game")
+    game_logo = models.ImageField(upload_to="settings/", null=True, blank=True)
+
+    # Point rules
+    points_easy = models.IntegerField(default=5)
+    points_medium = models.IntegerField(default=10)
+    points_hard = models.IntegerField(default=15)
+
+    # Difficulty toggles
+    enable_easy = models.BooleanField(default=True)
+    enable_medium = models.BooleanField(default=True)
+    enable_hard = models.BooleanField(default=True)
+
+    # System preferences
+    maintenance_mode = models.BooleanField(default=False)
+    wallet_conversion_rate = models.DecimalField(max_digits=10, decimal_places=2, default=1.0)
+
+    # Content
+    welcome_message = models.TextField(default="Welcome to the game!")
+    rules_and_terms = models.TextField(default="Game rules and terms go here.")
+
+    # Banner image
+    banner_image = models.ImageField(upload_to="settings/", null=True, blank=True)
+
+    def __str__(self):
+        return "System Settings"

@@ -27,6 +27,7 @@ urlpatterns = [
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),
+    path("settings/", system_settings),
     path("admin-login/", AdminLoginView.as_view(), name="admin-login"),
     path("admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),
 ]
