@@ -1,5 +1,6 @@
 import os, random
 import requests
+import pandas as pd
 from django.conf import settings
 from rest_framework import viewsets, permissions, generics, status
 from rest_framework.decorators import action, api_view
@@ -16,7 +17,7 @@ from .utils import handle_exception
 from django.db import IntegrityError
 from django.shortcuts import redirect
 from django.db.models.functions import Coalesce
-import pandas as pd
+
 
 
 
@@ -123,81 +124,6 @@ def user_wallet(request, user_id):
     }, status=status.HTTP_200_OK)
 
 
-
-@api_view(["POST"])
-def bulk_upload_questions(request):
-    file = request.FILES.get("file")
-    if not file:
-        return Response({"error": "No file uploaded"}, status=400)
-
-    try:
-        df = pd.read_excel(file)
-    except Exception:
-        return Response({"error": "Invalid Excel file"}, status=400)
-
-    required = {"text", "category_id", "difficulty", "points", "optionA", "optionB", "optionC", "correct_option"}
-    if not required.issubset(df.columns):
-        return Response({"error": f"Missing required columns. Required: {required}"}, status=400)
-
-    created = 0
-    errors = []
-
-    for i, row in df.iterrows():
-        row_number = i + 2  # Excel row number (including header)
-
-        try:
-            # Validate category
-            try:
-                category = Category.objects.get(id=row["category_id"])
-            except Category.DoesNotExist:
-                raise ValueError(f"Invalid category_id '{row['category_id']}'")
-
-            # Validate difficulty
-            difficulty = str(row["difficulty"]).capitalize()
-            if difficulty not in ["Easy", "Medium", "Hard"]:
-                raise ValueError("Difficulty must be: Easy, Medium, or Hard")
-
-            # Validate options
-            optionA = str(row["optionA"]).strip()
-            optionB = str(row["optionB"]).strip()
-            optionC = str(row["optionC"]).strip()
-
-            if not optionA or not optionB or not optionC:
-                raise ValueError("Options A, B, and C cannot be empty")
-
-            # Validate correct option
-            correct = str(row["correct_option"]).strip().upper()
-            if correct not in ["A", "B", "C"]:
-                raise ValueError("correct_option must be A, B, or C")
-
-            # Validate correct option actually matches an option
-            if correct == "A" and not optionA:
-                raise ValueError("correct_option A selected but optionA is empty")
-            if correct == "B" and not optionB:
-                raise ValueError("correct_option B selected but optionB is empty")
-            if correct == "C" and not optionC:
-                raise ValueError("correct_option C selected but optionC is empty")
-
-            # Create question
-            Question.objects.create(
-                text=row["text"],
-                category=category,
-                difficulty=difficulty,
-                points=int(row["points"]),
-                optionA=optionA,
-                optionB=optionB,
-                optionC=optionC,
-                correct_option=correct
-            )
-            created += 1
-
-        except Exception as e:
-            errors.append({"row": row_number, "error": str(e)})
-
-    return Response({"created": created, "errors": errors})
-
-
-
 # -----------------------------
 # Game ViewSet
 # -----------------------------
@@ -235,25 +161,82 @@ class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
 
-    def get_queryset(self):
-        category_id = self.request.query_params.get("category")
-        difficulty = self.request.query_params.get("difficulty")
+    @action(detail=False, methods=["POST"], url_path="bulk-upload")
+    def bulk_upload(self, request):
+        file = request.FILES.get("file")
+        if not file:
+            return Response({"error": "No file uploaded"}, status=400)
 
-        queryset = Question.objects.all()
+        try:
+            df = pd.read_excel(file)
+        except Exception:
+            return Response({"error": "Invalid Excel file"}, status=400)
 
-        if category_id:
-            queryset = queryset.filter(category_id=category_id)
+        required = {
+            "text", "category_id", "difficulty",
+            "points", "optionA", "optionB", "optionC", "correct_option"
+        }
+        if not required.issubset(df.columns):
+            return Response(
+                {"error": f"Missing required columns. Required: {required}"},
+                status=400
+            )
 
-        if difficulty:
-            queryset = queryset.filter(difficulty__iexact=difficulty)
+        created = 0
+        errors = []
 
-        # Shuffle only for the user app — not for admin panel
-        if self.request.query_params.get("shuffle") == "true":
-            queryset = list(queryset)
-            random.shuffle(queryset)
-            return queryset
+        for i, row in df.iterrows():
+            row_number = i + 2  # Excel row number (header = row 1)
 
-        return queryset
+            try:
+                # Validate category
+                try:
+                    category = Category.objects.get(id=row["category_id"])
+                except Category.DoesNotExist:
+                    raise ValueError(f"Invalid category_id '{row['category_id']}'")
+
+                # Validate difficulty
+                difficulty = str(row["difficulty"]).capitalize()
+                if difficulty not in ["Easy", "Medium", "Hard"]:
+                    raise ValueError("difficulty must be Easy, Medium, or Hard")
+
+                # Validate options
+                optionA = str(row["optionA"]).strip()
+                optionB = str(row["optionB"]).strip()
+                optionC = str(row["optionC"]).strip()
+                if not optionA or not optionB or not optionC:
+                    raise ValueError("Options A, B, and C cannot be empty")
+
+                # Validate correct option
+                correct = str(row["correct_option"]).strip().upper()
+                if correct not in ["A", "B", "C"]:
+                    raise ValueError("correct_option must be A, B, or C")
+
+                # Validate correct option matches real option
+                if correct == "A" and not optionA:
+                    raise ValueError("correct_option A selected but optionA is empty")
+                if correct == "B" and not optionB:
+                    raise ValueError("correct_option B selected but optionB is empty")
+                if correct == "C" and not optionC:
+                    raise ValueError("correct_option C selected but optionC is empty")
+
+                # Create the question
+                Question.objects.create(
+                    text=row["text"],
+                    category=category,
+                    difficulty=difficulty,
+                    points=int(row["points"]),
+                    optionA=optionA,
+                    optionB=optionB,
+                    optionC=optionC,
+                    correct_option=correct,
+                )
+                created += 1
+
+            except Exception as e:
+                errors.append({"row": row_number, "error": str(e)})
+
+        return Response({"created": created, "errors": errors})
 
 
 # class QuestionViewSet(viewsets.ModelViewSet):
