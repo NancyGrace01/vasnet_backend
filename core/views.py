@@ -132,32 +132,67 @@ def bulk_upload_questions(request):
 
     try:
         df = pd.read_excel(file)
-    except Exception as e:
-        return Response({"error": "Invalid Excel File"}, status=400)
+    except Exception:
+        return Response({"error": "Invalid Excel file"}, status=400)
 
-    required_cols = {"text", "category_id", "difficulty", "points"}
-    if not required_cols.issubset(df.columns):
-        return Response({"error": "Missing required columns"}, status=400)
+    required = {"text", "category_id", "difficulty", "points", "optionA", "optionB", "optionC", "correct_option"}
+    if not required.issubset(df.columns):
+        return Response({"error": f"Missing required columns. Required: {required}"}, status=400)
 
     created = 0
     errors = []
 
-    for index, row in df.iterrows():
+    for i, row in df.iterrows():
+        row_number = i + 2  # Excel row number (including header)
+
         try:
-            cat = Category.objects.get(id=row["category_id"])
+            # Validate category
+            try:
+                category = Category.objects.get(id=row["category_id"])
+            except Category.DoesNotExist:
+                raise ValueError(f"Invalid category_id '{row['category_id']}'")
+
+            # Validate difficulty
+            difficulty = str(row["difficulty"]).capitalize()
+            if difficulty not in ["Easy", "Medium", "Hard"]:
+                raise ValueError("Difficulty must be: Easy, Medium, or Hard")
+
+            # Validate options
+            optionA = str(row["optionA"]).strip()
+            optionB = str(row["optionB"]).strip()
+            optionC = str(row["optionC"]).strip()
+
+            if not optionA or not optionB or not optionC:
+                raise ValueError("Options A, B, and C cannot be empty")
+
+            # Validate correct option
+            correct = str(row["correct_option"]).strip().upper()
+            if correct not in ["A", "B", "C"]:
+                raise ValueError("correct_option must be A, B, or C")
+
+            # Validate correct option actually matches an option
+            if correct == "A" and not optionA:
+                raise ValueError("correct_option A selected but optionA is empty")
+            if correct == "B" and not optionB:
+                raise ValueError("correct_option B selected but optionB is empty")
+            if correct == "C" and not optionC:
+                raise ValueError("correct_option C selected but optionC is empty")
+
+            # Create question
             Question.objects.create(
                 text=row["text"],
-                category=cat,
-                difficulty=row["difficulty"].capitalize(),
-                points=int(row.get("points", 0)),
-                optionA="A",
-                optionB="B",
-                optionC="C",
-                correct_option="A"
+                category=category,
+                difficulty=difficulty,
+                points=int(row["points"]),
+                optionA=optionA,
+                optionB=optionB,
+                optionC=optionC,
+                correct_option=correct
             )
             created += 1
+
         except Exception as e:
-            errors.append({"row": index + 2, "error": str(e)})
+            errors.append({"row": row_number, "error": str(e)})
 
     return Response({"created": created, "errors": errors})
 
