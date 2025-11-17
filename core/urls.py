@@ -27,6 +27,12 @@ urlpatterns = [
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),
+    path("questions/bulk-upload/", bulk_upload_questions),
     path("admin-login/", AdminLoginView.as_view(), name="admin-login"),
     path("admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),
 ]
+
+
+# ec017e3d8b5dcb7ca38b3c4963b0ecc10d7cab9c
+# python -m http.server 9000
+# http://localhost:9000/pages/dashboard.html#

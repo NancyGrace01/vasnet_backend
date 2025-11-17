@@ -40,8 +40,8 @@ class User(AbstractUser):
 # 3.  Category
 # -----------------------------
 class Category(models.Model):
-    game = models.ForeignKey(Game, on_delete=models.CASCADE)
-    name = models.CharField(max_length=100)
+    game = models.ForeignKey(Game, on_delete=models.CASCADE, related_name="categories")
+    name = models.CharField(max_length=120)
     description = models.TextField(blank=True)
 
     class Meta:
@@ -55,7 +55,7 @@ class Category(models.Model):
 # 4.  Question
 # -----------------------------
 class Question(models.Model):
-    category = models.ForeignKey(Category, on_delete=models.CASCADE)
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="questions")
     text = models.TextField()
     optionA = models.CharField(max_length=255)
     optionB = models.CharField(max_length=255)

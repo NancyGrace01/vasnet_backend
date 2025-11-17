@@ -16,6 +16,7 @@ from .utils import handle_exception
 from django.db import IntegrityError
 from django.shortcuts import redirect
 from django.db.models.functions import Coalesce
+import pandas as pd
 
 
 
@@ -123,6 +124,45 @@ def user_wallet(request, user_id):
 
 
 
+@api_view(["POST"])
+def bulk_upload_questions(request):
+    file = request.FILES.get("file")
+    if not file:
+        return Response({"error": "No file uploaded"}, status=400)
+
+    try:
+        df = pd.read_excel(file)
+    except Exception as e:
+        return Response({"error": "Invalid Excel File"}, status=400)
+
+    required_cols = {"text", "category_id", "difficulty", "points"}
+    if not required_cols.issubset(df.columns):
+        return Response({"error": "Missing required columns"}, status=400)
+
+    created = 0
+    errors = []
+
+    for index, row in df.iterrows():
+        try:
+            cat = Category.objects.get(id=row["category_id"])
+            Question.objects.create(
+                text=row["text"],
+                category=cat,
+                difficulty=row["difficulty"].capitalize(),
+                points=int(row.get("points", 0)),
+                optionA="A",
+                optionB="B",
+                optionC="C",
+                correct_option="A"
+            )
+            created += 1
+        except Exception as e:
+            errors.append({"row": index + 2, "error": str(e)})
+
+    return Response({"created": created, "errors": errors})
+
+
+
 # -----------------------------
 # Game ViewSet
 # -----------------------------
@@ -138,12 +178,18 @@ class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     # permission_classes = [permissions.IsAuthenticated]
-
+    
     def get_queryset(self):
-        game_name = self.request.query_params.get('game')
-        if game_name:
-            return Category.objects.filter(game__name__icontains=game_name)
+        game_id = self.request.query_params.get('game')
+        if game_id:
+            return Category.objects.filter(game_id=game_id)
         return super().get_queryset()
+
+    # def get_queryset(self):
+    #     game_name = self.request.query_params.get('game')
+    #     if game_name:
+    #         return Category.objects.filter(game__name__icontains=game_name)
+    #     return super().get_queryset()
 
 
 # -----------------------------
@@ -154,22 +200,47 @@ class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
 
-
     def get_queryset(self):
         category_id = self.request.query_params.get("category")
         difficulty = self.request.query_params.get("difficulty")
 
         queryset = Question.objects.all()
-        if category_id:
-         queryset = queryset.filter(category_id=category_id)
-        if difficulty:
-         queryset = queryset.filter(difficulty__iexact=difficulty)
 
-         # ✅ Randomize order
-        queryset = list(queryset)
-        random.shuffle(queryset)
+        if category_id:
+            queryset = queryset.filter(category_id=category_id)
+
+        if difficulty:
+            queryset = queryset.filter(difficulty__iexact=difficulty)
+
+        # Shuffle only for the user app — not for admin panel
+        if self.request.query_params.get("shuffle") == "true":
+            queryset = list(queryset)
+            random.shuffle(queryset)
+            return queryset
 
         return queryset
+
+
+# class QuestionViewSet(viewsets.ModelViewSet):
+#     queryset = Question.objects.all()
+#     serializer_class = QuestionSerializer
+
+
+#     def get_queryset(self):
+#         category_id = self.request.query_params.get("category")
+#         difficulty = self.request.query_params.get("difficulty")
+
+#         queryset = Question.objects.all()
+#         if category_id:
+#          queryset = queryset.filter(category_id=category_id)
+#         if difficulty:
+#          queryset = queryset.filter(difficulty__iexact=difficulty)
+
+#          # ✅ Randomize order
+#         queryset = list(queryset)
+#         random.shuffle(queryset)
+
+#         return queryset
 
 
 

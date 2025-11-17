@@ -1,7 +1,6 @@
 from rest_framework import serializers
 from .models import *
 
-
 class GameSerializer(serializers.ModelSerializer):
     class Meta:
         model = Game
@@ -9,19 +8,34 @@ class GameSerializer(serializers.ModelSerializer):
 
 
 class CategorySerializer(serializers.ModelSerializer):
+    game_id = serializers.PrimaryKeyRelatedField(
+        queryset=Game.objects.all(),
+        source="game",
+        write_only=True
+    )
     game = GameSerializer(read_only=True)
 
     class Meta:
         model = Category
-        fields = ['id', 'name', 'description', 'game']
+        fields = ['id', 'name', 'description', 'game', 'game_id']
 
 
 class QuestionSerializer(serializers.ModelSerializer):
-    category = serializers.StringRelatedField()
+    category_id = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(),
+        source="category",
+        write_only=True
+    )
+    category = CategorySerializer(read_only=True)
 
     class Meta:
         model = Question
-        fields = ['id', 'text', 'optionA', 'optionB', 'optionC', 'correct_option', 'difficulty', 'points', 'category']
+        fields = [
+            'id', 'text', 'optionA', 'optionB', 'optionC',
+            'correct_option', 'difficulty', 'points',
+            'category', 'category_id'
+        ]
+
 
 
 class TransactionSerializer(serializers.ModelSerializer):
