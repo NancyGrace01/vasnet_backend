@@ -6,6 +6,8 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 from . import views
+from .api_admin import AdminLoginView
+from .api_admin_kpis import AdminKPIsView
 
 
 router = routers.DefaultRouter()
@@ -25,4 +27,6 @@ urlpatterns = [
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),
+    path("admin-login/", AdminLoginView.as_view(), name="admin-login"),
+    path("admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),
 ]
