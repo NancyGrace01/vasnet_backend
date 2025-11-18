@@ -200,5 +200,14 @@ CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = ["*"]
 
 
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "admin-kpis-cache",
+        "TIMEOUT": 180,  
+    }
+}
+
+
 
 
