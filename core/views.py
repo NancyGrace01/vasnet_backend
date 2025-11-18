@@ -160,13 +160,21 @@ class GameViewSet(viewsets.ModelViewSet):
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
-    # permission_classes = [permissions.IsAuthenticated]
-    
+
     def get_queryset(self):
-        game_id = self.request.query_params.get('game')
-        if game_id:
-            return Category.objects.filter(game_id=game_id)
-        return super().get_queryset()
+        qs = super().get_queryset()
+        game_param = self.request.query_params.get("game")
+
+        if game_param:
+            # Try finding by ID
+            if game_param.isdigit():
+                qs = qs.filter(game_id=int(game_param))
+            else:
+                # Fallback: match by name
+                qs = qs.filter(game__name__iexact=game_param)
+
+        return qs
+
 
     # def get_queryset(self):
     #     game_name = self.request.query_params.get('game')
