@@ -112,6 +112,7 @@ def login(request):
 
 
 @api_view(['GET'])
+@permission_classes([AllowAny])
 def user_wallet(request, user_id):
     try:
         user = User.objects.get(pk=user_id)
@@ -146,6 +147,7 @@ def system_settings(request):
 # -----------------------------
 # Game ViewSet
 # -----------------------------
+@permission_classes([AllowAny])
 class GameViewSet(viewsets.ModelViewSet):
     queryset = Game.objects.all()
     serializer_class = GameSerializer
@@ -154,6 +156,7 @@ class GameViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # Category ViewSet
 # -----------------------------
+@permission_classes([AllowAny])
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
@@ -175,7 +178,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # Question ViewSet
 # -----------------------------
-
+@permission_classes([AllowAny])
 class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
@@ -285,7 +288,7 @@ class QuestionViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # User ViewSet
 # -----------------------------
-
+@permission_classes([AllowAny])
 class UserViewSet(viewsets.ModelViewSet):
     """
     Handles user management, wallet operations, reward tracking,
@@ -556,6 +559,7 @@ class UserViewSet(viewsets.ModelViewSet):
 # Transaction ViewSet
 # -----------------------------
 
+@permission_classes([AllowAny])
 class TransactionViewSet(viewsets.ModelViewSet):
     queryset = Transaction.objects.all().order_by("-created_at")
     serializer_class = TransactionSerializer
@@ -676,6 +680,7 @@ class WinnerViewSet(viewsets.ModelViewSet):
 # RewardHistory ViewSet
 # -----------------------------
 
+@permission_classes([AllowAny])
 class RewardHistoryViewSet(viewsets.ModelViewSet):
     queryset = RewardHistory.objects.all()
     serializer_class = RewardHistorySerializer
@@ -690,7 +695,7 @@ class RewardHistoryViewSet(viewsets.ModelViewSet):
         return RewardHistory.objects.all()
     
 
-
+@permission_classes([AllowAny])
 class SubscriptionViewSet(viewsets.ViewSet):
     """
     Handles Paystack payment initialization and verification for subscriptions.
