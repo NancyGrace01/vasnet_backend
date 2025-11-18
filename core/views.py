@@ -26,6 +26,7 @@ User = get_user_model()
 import re
 
 @api_view(['POST'])
+@permission_classes([AllowAny])
 def signup(request):
     username = request.data.get('username')
     email = request.data.get('email')
@@ -83,6 +84,7 @@ def signup(request):
 
 
 @api_view(['POST'])
+@permission_classes([AllowAny])
 def login(request):
     phone = request.data.get('phone')
     game_slug = request.data.get('game')
