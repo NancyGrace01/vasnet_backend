@@ -30,6 +30,11 @@ class User(AbstractUser):
     bank_name = models.CharField(max_length=100, blank=True, null=True)
     account_number = models.CharField(max_length=20, blank=True, null=True)
     account_name = models.CharField(max_length=100, blank=True, null=True)
+    
+    def has_active_subscription(self):
+        sub = Subscription.objects.filter(user=self, is_active=True).first()
+        return bool(sub and sub.expires_at and sub.expires_at > timezone.now())
+
 
 
     def __str__(self):

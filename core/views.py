@@ -420,6 +420,14 @@ class UserViewSet(viewsets.ModelViewSet):
         Example: {"amount": 15}
         """
         user = self.get_object()
+
+        # 1️⃣ Enforce subscription validity before playing
+        if not user.has_active_subscription():
+            return Response(
+                {"error": "You do not have an active subscription"},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         amount = request.data.get("amount")
 
         try:
@@ -433,9 +441,11 @@ class UserViewSet(viewsets.ModelViewSet):
         if user.wallet_points < amount:
             return Response({"error": "Insufficient wallet balance"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Deduct coins
         user.wallet_points -= amount
         user.save()
 
+        # Log transaction
         Transaction.objects.create(
             user=user,
             score=-amount,  # Negative for deduction
@@ -444,12 +454,14 @@ class UserViewSet(viewsets.ModelViewSet):
             created_at=timezone.now(),
         )
 
+        # Log reward history
         self.log_reward(user, "Question Attempt Deduction", points_spent=amount)
 
         return Response({
             "message": f"{amount} coins deducted successfully.",
             "wallet_points": user.wallet_points
         }, status=status.HTTP_200_OK)
+
 
 
     @action(detail=True, methods=['post'])
@@ -460,6 +472,14 @@ class UserViewSet(viewsets.ModelViewSet):
         The client_ref is optional; if provided we use it to deduplicate.
         """
         user = self.get_object()
+
+        # 1️⃣ Enforce subscription validity before awarding rewards
+        if not user.has_active_subscription():
+            return Response(
+                {"error": "You do not have an active subscription"},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         points_gained = request.data.get("points_gained", 0)
         client_ref = request.data.get("client_ref", None)
 
@@ -469,12 +489,13 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({"error": "Invalid points value"}, status=status.HTTP_400_BAD_REQUEST)
 
         # --- Idempotency protections ---
-        # 1) If client provided a client_ref, make sure we haven't already processed it
+        
+        # 1) If client provided a client_ref, ensure we haven't already processed it
         if client_ref:
             if Transaction.objects.filter(user=user, metadata__client_ref=client_ref).exists():
                 return Response({"message": "Already processed"}, status=status.HTTP_200_OK)
 
-        # 2) Fallback: if the same score was credited in the last X seconds, skip (protect duplicate calls)
+        # 2) Prevent duplicate scoring if same points credited within last 10 seconds
         recent_window = timezone.now() - timedelta(seconds=10)
         if Transaction.objects.filter(
             user=user,
@@ -487,11 +508,11 @@ class UserViewSet(viewsets.ModelViewSet):
         # Everything looks good — create transaction + log reward atomically
         try:
             with db_transaction.atomic():
-                # update total points (leaderboard)
+                # Update total leaderboard points
                 user.total_points = (user.total_points or 0) + points_gained
                 user.save(update_fields=["total_points"])
 
-                # Create transaction — store client_ref in metadata if provided (assumes Transaction has metadata JSONField)
+                # Create transaction (store client_ref if provided)
                 tx = Transaction.objects.create(
                     user=user,
                     score=points_gained,
@@ -510,7 +531,6 @@ class UserViewSet(viewsets.ModelViewSet):
                 )
 
         except Exception as e:
-            # don't leak internal errors to client; log on server
             print("🔥 update_rewards error:", e)
             return Response({"error": "Failed to update rewards"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -518,6 +538,7 @@ class UserViewSet(viewsets.ModelViewSet):
             "message": "Reward points updated successfully.",
             "total_points": user.total_points
         }, status=status.HTTP_200_OK)
+
 
         
 
@@ -777,8 +798,56 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
 
 
+    def list(self, request):
+        """
+        GET /api/subscriptions/?user_id=...
+        Return subscriptions (optionally filtered by user_id).
+        """
+        user_id = request.query_params.get("user_id")
+        qs = Subscription.objects.all().order_by("-created_at")
+        if user_id:
+            qs = qs.filter(user_id=user_id)
+
+        data = []
+        for sub in qs:
+            data.append({
+                "id": sub.id,
+                "user": sub.user_id,
+                "plan_type": sub.plan_type,
+                "amount": sub.amount,
+                "is_active": sub.is_active,
+                "created_at": sub.created_at,
+                "expires_at": sub.expires_at,
+            })
+
+        return Response(data, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=["post"])
+    def cancel(self, request):
+        """
+        POST /api/subscriptions/cancel/  body: { "user_id": <id> }
+        Cancels the active subscription for the user immediately.
+        """
+        user_id = request.data.get("user_id")
+        if not user_id:
+            return Response({"error": "user_id is required"}, status=status.HTTP_400_BAD_REQUEST)
+
+        subscription = Subscription.objects.filter(user_id=user_id, is_active=True).first()
+        if not subscription:
+            return Response({"message": "No active subscription found"}, status=status.HTTP_200_OK)
+
+        subscription.is_active = False
+        subscription.expires_at = timezone.now()
+        subscription.save()
+
+        return Response({"message": "Subscription cancelled successfully"}, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=["get"])
     def verify_payment(self, request):
+        """
+        Paystack will call this (or you redirect here with reference). We verify,
+        credit the wallet (coins) — and create a Subscription record with expiry.
+        """
         try:
             reference = request.query_params.get("reference")
             if not reference:
@@ -808,13 +877,32 @@ class SubscriptionViewSet(viewsets.ViewSet):
             if not user:
                 return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
+            # convert to coins (your existing rule): ₦1 = 10 coins
             rp_added = int(amount_naira * 10)
 
-            # Update wallet
-            user.wallet_points += rp_added
-            user.save()
+            # 1) Deactivate previous active subscriptions for this user
+            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
 
-            # Log transaction
+            # 2) Create new subscription record
+            expires_at = timezone.now()
+            if plan == "daily":
+                expires_at = timezone.now() + timedelta(hours=24)
+            else:  # weekly
+                expires_at = timezone.now() + timedelta(days=7)
+
+            new_sub = Subscription.objects.create(
+                user=user,
+                plan_type=plan,
+                amount=int(amount_naira),
+                is_active=True,
+                created_at=timezone.now(),
+                expires_at=expires_at
+            )
+
+            # 3) Update wallet and create transaction + reward history
+            user.wallet_points += rp_added
+            user.save(update_fields=["wallet_points"])
+
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
@@ -830,13 +918,15 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 balance_after=user.wallet_points,
             )
 
-            # ✅ Redirect back to frontend success page
-            success_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=success&amount={amount_naira}&rp={rp_added}"
+            # 4) Redirect to frontend success page (existing behavior)
+            success_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=success&amount={amount_naira}&rp={rp_added}&plan={plan}"
             return redirect(success_url)
 
         except Exception as e:
             print("🔥 Verify payment error:", e)
             error_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=failed"
             return redirect(error_url)
+
+
 
 
