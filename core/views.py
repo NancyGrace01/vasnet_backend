@@ -1,5 +1,3 @@
-print("🔥 BACKEND RELOADED — SubscriptionViewSet ACTIVE")
-
 import os, random
 import requests
 import pandas as pd
@@ -22,6 +20,13 @@ from django.db.models.functions import Coalesce
 
 
 
+# 🔄 GAME NAME ALIASES (frontend → actual name in DB)
+GAME_ALIASES = {
+    "skillup": "SkillUp Naija",
+    "goalfest": "GoalFest",
+    "naijaiq": "NaijaIQ",
+}
+
 
 User = get_user_model()
 
@@ -34,6 +39,9 @@ def signup(request):
     email = request.data.get('email')
     phone = request.data.get('phone')
     game_slug = request.data.get('game')
+    game_key = game_slug.lower().strip()
+    game_name = GAME_ALIASES.get(game_key, game_slug)
+
 
     # 🧩 Validate inputs
     if not all([username, email, phone, game_slug]):
@@ -53,7 +61,7 @@ def signup(request):
     # Validate game
     from core.models import Game
     try:
-        game = Game.objects.get(name__iexact=game_slug)
+        game = Game.objects.get(name__iexact=game_name)
     except Game.DoesNotExist:
         return Response({'error': f"Invalid game: {game_slug}"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -90,6 +98,9 @@ def signup(request):
 def login(request):
     phone = request.data.get('phone')
     game_slug = request.data.get('game')
+    game_key = game_slug.lower().strip()
+    game_name = GAME_ALIASES.get(game_key, game_slug)
+
 
     if not phone or not game_slug:
         return Response({'error': 'Phone number and game are required.'},
@@ -97,7 +108,7 @@ def login(request):
 
     from core.models import Game
     try:
-        game = Game.objects.get(name__iexact=game_slug)
+        game = Game.objects.get(name__iexact=game_name)
     except Game.DoesNotExist:
         return Response({'error': f"Invalid game: {game_slug}"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -168,14 +179,19 @@ class CategoryViewSet(viewsets.ModelViewSet):
         game_param = self.request.query_params.get("game")
 
         if game_param:
-            # Try finding by ID
-            if game_param.isdigit():
-                qs = qs.filter(game_id=int(game_param))
+            # 🔄 Apply alias mapping (skillup → SKILLUP NAIJA)
+            key = game_param.lower().strip()
+            game_name = GAME_ALIASES.get(key, game_param)
+
+            # 🎯 If ID → filter by game_id
+            if game_name.isdigit():
+                qs = qs.filter(game_id=int(game_name))
             else:
-                # Fallback: match by name
-                qs = qs.filter(game__name__iexact=game_param)
+                # 🎯 Otherwise filter by DB actual name
+                qs = qs.filter(game__name__iexact=game_name)
 
         return qs
+
 
 
     # def get_queryset(self):
