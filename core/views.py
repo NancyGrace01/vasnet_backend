@@ -1,3 +1,5 @@
+print("🔥 BACKEND RELOADED — SubscriptionViewSet ACTIVE")
+
 import os, random
 import requests
 import pandas as pd
