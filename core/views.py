@@ -733,6 +733,10 @@ class SubscriptionViewSet(viewsets.ViewSet):
     @action(detail=False, methods=["post"])
     def initialize_payment(self, request):
         try:
+            
+            print("🔥 Paystack init status:", response.status_code)
+            print("🔥 Raw Paystack response:", response.text)
+
             user_id = request.data.get("user_id")
             amount = request.data.get("amount")
             plan = request.data.get("plan", "daily")
@@ -927,6 +931,6 @@ class SubscriptionViewSet(viewsets.ViewSet):
             error_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=failed"
             return redirect(error_url)
 
-
+    
 
 
