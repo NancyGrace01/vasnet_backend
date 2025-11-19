@@ -738,27 +738,26 @@ class SubscriptionViewSet(viewsets.ViewSet):
             plan = request.data.get("plan", "daily")
 
             if not user_id or not amount:
-                return Response({"error": "Missing user_id or amount"}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"error": "Missing user_id or amount"}, status=400)
 
             try:
                 amount = int(amount)
             except ValueError:
-                return Response({"error": "Invalid amount format"}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"error": "Invalid amount"}, status=400)
 
             user = User.objects.filter(id=user_id).first()
             if not user:
-                return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+                return Response({"error": "User not found"}, status=404)
 
             if not settings.PAYSTACK_SECRET_KEY:
-                return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                return Response({"error": "Missing Paystack key"}, status=500)
 
             paystack_amount = amount * 100
+
             callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscriptions/verify_payment/"
 
-
-
             payload = {
-                "email": user.email or "testuser@vasnet.com",
+                "email": user.email or "test@vasnet.com",
                 "amount": paystack_amount,
                 "callback_url": callback_url,
                 "metadata": {
@@ -773,29 +772,31 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 "Content-Type": "application/json",
             }
 
-            print("🚀 Sending to Paystack:", payload)
-            response = requests.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers)
-            print("🔹 Paystack response:", response.text)
+            # -- REAL REQUEST --
+            response = requests.post(
+                "https://api.paystack.co/transaction/initialize",
+                json=payload,
+                headers=headers,
+                timeout=10
+            )
+
+            print("🔥 INIT RESPONSE:", response.text)
 
             data = response.json()
+
             if response.status_code != 200 or not data.get("status"):
                 return Response(
                     {"error": "Paystack initialization failed", "details": data},
-                    status=status.HTTP_400_BAD_REQUEST,
+                    status=400
                 )
 
-            return Response(data, status=status.HTTP_200_OK)
+            # -- RETURN EXACT PAYSTACK RESPONSE --
+            return Response(data, status=200)
 
-        # except Exception as e:
-        #     print("🔥 Initialize payment error:", e)
-        #     return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        
         except Exception as e:
             import traceback
-            print("🔥 Initialize payment error:", e)
-            traceback.print_exc()  # ✅ this prints the full error trace in your backend console/logs
-            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
+            traceback.print_exc()
+            return Response({"error": str(e)}, status=500)
 
 
     def list(self, request):
