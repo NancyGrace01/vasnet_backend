@@ -734,44 +734,31 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=["post"])
     def initialize_payment(self, request):
-        print("🔥 STEP 1: Method entered")
-
         try:
             user_id = request.data.get("user_id")
             amount = request.data.get("amount")
             plan = request.data.get("plan", "daily")
 
-            print("🔥 STEP 2:", user_id, amount, plan)
-
             if not user_id or not amount:
-                print("🔥 FAILED AT STEP 2A")
-                return Response({"error": "Missing user_id or amount"}, status=400)
+                return Response({"error": "Missing user_id or amount"}, status=status.HTTP_400_BAD_REQUEST)
 
             try:
                 amount = int(amount)
-            except:
-                print("🔥 FAILED AT STEP 2B")
-                return Response({"error": "Invalid amount"}, status=400)
+            except ValueError:
+                return Response({"error": "Invalid amount format"}, status=status.HTTP_400_BAD_REQUEST)
 
             user = User.objects.filter(id=user_id).first()
-            print("🔥 STEP 3: User =", user)
-
             if not user:
-                print("🔥 FAILED AT STEP 3A")
-                return Response({"error": "User not found"}, status=404)
+                return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
             if not settings.PAYSTACK_SECRET_KEY:
-                print("🔥 FAILED AT STEP 3B")
-                return Response({"error": "Missing Paystack key"}, status=500)
+                return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-            paystack_amount = amount * 100
-
+            paystack_amount = amount * 100  # convert naira -> kobo
             callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscriptions/verify_payment/"
 
-            print("🔥 STEP 4: CALLBACK =", callback_url)
-
             payload = {
-                "email": user.email or "test@vasnet.com",
+                "email": user.email or "testuser@vasnet.com",
                 "amount": paystack_amount,
                 "callback_url": callback_url,
                 "metadata": {
@@ -781,14 +768,12 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 },
             }
 
-            print("🔥 STEP 5: PAYLOAD =", payload)
-
             headers = {
                 "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
                 "Content-Type": "application/json",
             }
 
-            print("🔥 STEP 6: Sending request to Paystack…")
+            print("🚀 Sending to Paystack:", payload)
 
             response = requests.post(
                 "https://api.paystack.co/transaction/initialize",
@@ -797,27 +782,23 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 timeout=10
             )
 
-            print("🔥 STEP 7: Raw Paystack Response =", response.text)
+            print("🔹 Paystack response:", response.text)
 
             data = response.json()
-            print("🔥 STEP 8: JSON Parsed")
 
             if response.status_code != 200 or not data.get("status"):
-                print("🔥 FAILED AT STEP 8A")
-                return Response({
-                    "error": "Paystack initialization failed",
-                    "details": data
-                }, status=400)
+                return Response(
+                    {"error": "Paystack initialization failed", "details": data},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-            print("🔥 STEP 9: SUCCESS! Returning JSON")
-
-            return Response(data, status=200)
+            return Response(data, status=status.HTTP_200_OK)
 
         except Exception as e:
-            print("🔥 STEP 10: EXCEPTION = ", str(e))
             import traceback
+            print("🔥 Initialize payment error:", e)
             traceback.print_exc()
-            return Response({"error": str(e)}, status=500)
+            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 
