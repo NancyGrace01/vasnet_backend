@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.contrib.auth import get_user_model
 from datetime import timedelta, datetime
 from .utils import handle_exception
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.shortcuts import redirect
 from django.db.models.functions import Coalesce
 
@@ -542,7 +542,7 @@ class UserViewSet(viewsets.ModelViewSet):
 
         # 6️⃣ Begin atomic block
         try:
-            with db_transaction.atomic():
+            with transaction.atomic():
 
                 # ------------------------------------
                 # 🟩 A) Update Total Points
@@ -578,7 +578,7 @@ class UserViewSet(viewsets.ModelViewSet):
                     difficulty="Game Reward",
                     category=None,
                     metadata={"client_ref": client_ref} if client_ref else {},
-                    created_at=timezone.now()
+                    # created_at=timezone.now()
                 )
 
                 # ------------------------------------
@@ -595,7 +595,6 @@ class UserViewSet(viewsets.ModelViewSet):
             print("🔥 update_rewards error:", e)
             return Response({"error": "Failed to update rewards"}, status=500)
 
-        # Success!
         return Response(
             {
                 "message": "Reward points updated successfully.",
