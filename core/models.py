@@ -4,7 +4,7 @@ from django.utils import timezone
 from datetime import timedelta
 
 # -----------------------------
-# 1.  Game (Naija IQ, SkillUp, GoalFest)
+# 1.  Game (Naija IQ, SkillUp Naija, GoalFest)
 # -----------------------------
 class Game(models.Model):
     name = models.CharField(max_length=100, unique=True)
@@ -89,7 +89,7 @@ class Transaction(models.Model):
 
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)  # <-- NEW
     score = models.IntegerField(default=0)
-
+    metadata = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
