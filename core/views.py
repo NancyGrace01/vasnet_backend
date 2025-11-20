@@ -634,7 +634,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # Leaderboard ViewSet
 # -----------------------------
-
+@permission_classes([AllowAny])
 class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Leaderboard dynamically based on Leaderboard model.
