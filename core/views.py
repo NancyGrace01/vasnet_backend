@@ -486,34 +486,51 @@ class UserViewSet(viewsets.ModelViewSet):
     def update_rewards(self, request, pk=None):
         """
         Add reward points to leaderboard after gameplay.
-        Example payload: {"points_gained": 50, "client_ref": "optional-unique-ref"}
-        The client_ref is optional; if provided we use it to deduplicate.
+        Handles weekly & monthly aggregation and total_points.
+        Example payload:
+            {
+                "points_gained": 10,
+                "client_ref": "uuid",
+                "game": "skillup"
+            }
         """
         user = self.get_object()
 
-        # 1️⃣ Enforce subscription validity before awarding rewards
+        # 1️⃣ Subscription enforcement
         if not user.has_active_subscription():
             return Response(
                 {"error": "You do not have an active subscription"},
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        # Extract params
         points_gained = request.data.get("points_gained", 0)
-        client_ref = request.data.get("client_ref", None)
+        client_ref = request.data.get("client_ref")
+        game_name = request.data.get("game")
 
+        # 2️⃣ Validate points
         try:
             points_gained = int(points_gained)
         except (ValueError, TypeError):
             return Response({"error": "Invalid points value"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # --- Idempotency protections ---
-        
-        # 1) If client provided a client_ref, ensure we haven't already processed it
+        if points_gained <= 0:
+            return Response({"error": "points_gained must be > 0"}, status=400)
+
+        # 3️⃣ Validate game
+        if not game_name:
+            return Response({"error": "Game name is required"}, status=400)
+
+        game_obj = Game.objects.filter(name__iexact=game_name).first()
+        if not game_obj:
+            return Response({"error": f"Invalid game '{game_name}'"}, status=400)
+
+        # 4️⃣ Idempotency #1 — client_ref provided
         if client_ref:
             if Transaction.objects.filter(user=user, metadata__client_ref=client_ref).exists():
-                return Response({"message": "Already processed"}, status=status.HTTP_200_OK)
+                return Response({"message": "Already processed"}, status=200)
 
-        # 2) Prevent duplicate scoring if same points credited within last 10 seconds
+        # 5️⃣ Idempotency #2 — prevent rapid duplicates
         recent_window = timezone.now() - timedelta(seconds=10)
         if Transaction.objects.filter(
             user=user,
@@ -521,33 +538,26 @@ class UserViewSet(viewsets.ModelViewSet):
             difficulty="Game Reward",
             created_at__gte=recent_window
         ).exists():
-            return Response({"message": "Duplicate reward ignored"}, status=status.HTTP_200_OK)
+            return Response({"message": "Duplicate reward ignored"}, status=200)
 
-        # Everything looks good — create transaction + log reward atomically
+        # 6️⃣ Begin atomic block
         try:
             with db_transaction.atomic():
-                # Update total leaderboard points
+
+                # ------------------------------------
+                # 🟩 A) Update Total Points
+                # ------------------------------------
+                user.refresh_from_db()  # Ensure latest value
                 user.total_points = (user.total_points or 0) + points_gained
                 user.save(update_fields=["total_points"])
-                
-                # ------------------------------
-                #  🏆 UPDATE WEEKLY + MONTHLY LEADERBOARD
-                # ------------------------------
 
+                # ------------------------------------
+                # 🟦 B) Weekly & Monthly Leaderboard
+                # ------------------------------------
                 now = timezone.now()
                 current_week = now.isocalendar()[1]
                 current_month = now.month
 
-                # The game MUST be included in reward update.
-                # If your front-end passes `game` — good.
-                # Otherwise, assign SkillUp by default.
-                game_name = request.data.get("game", "skillup")
-                game_obj = Game.objects.filter(name__iexact=game_name).first()
-
-                if not game_obj:
-                    return Response({"error": "Invalid game"}, status=status.HTTP_400_BAD_REQUEST)
-
-                # Fetch or create the user's leaderboard record for this week+month
                 leaderboard_entry, created = Leaderboard.objects.get_or_create(
                     user=user,
                     game=game_obj,
@@ -556,22 +566,24 @@ class UserViewSet(viewsets.ModelViewSet):
                     defaults={"points": 0}
                 )
 
-                # Update points
                 leaderboard_entry.points += points_gained
                 leaderboard_entry.save(update_fields=["points"])
 
-
-                # Create transaction (store client_ref if provided)
-                tx = Transaction.objects.create(
+                # ------------------------------------
+                # 🟨 C) Create Transaction
+                # ------------------------------------
+                Transaction.objects.create(
                     user=user,
                     score=points_gained,
                     difficulty="Game Reward",
                     category=None,
-                    created_at=timezone.now(),
-                    metadata={"client_ref": client_ref} if client_ref else {}
+                    metadata={"client_ref": client_ref} if client_ref else {},
+                    created_at=timezone.now()
                 )
 
-                # Log reward history consistently
+                # ------------------------------------
+                # 🟧 D) Log reward history
+                # ------------------------------------
                 self.log_reward(
                     user=user,
                     description=f"Game Reward (+{points_gained} pts)",
@@ -581,12 +593,16 @@ class UserViewSet(viewsets.ModelViewSet):
 
         except Exception as e:
             print("🔥 update_rewards error:", e)
-            return Response({"error": "Failed to update rewards"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response({"error": "Failed to update rewards"}, status=500)
 
-        return Response({
-            "message": "Reward points updated successfully.",
-            "total_points": user.total_points
-        }, status=status.HTTP_200_OK)
+        # Success!
+        return Response(
+            {
+                "message": "Reward points updated successfully.",
+                "total_points": user.total_points
+            },
+            status=200
+        )
 
 
         
