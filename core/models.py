@@ -24,7 +24,7 @@ class User(AbstractUser):
     wallet_points = models.PositiveIntegerField(default=300)
     total_points = models.PositiveIntegerField(default=0)
     current_game = models.ForeignKey(
-        Game, on_delete=models.SET_NULL, null=True, blank=True)
+        Game, on_delete=models.SET_NULL, null=True, blank=True, related_name="users",)
     is_admin = models.BooleanField(default=False)
     
     bank_name = models.CharField(max_length=100, blank=True, null=True)
@@ -179,30 +179,29 @@ class Subscription(models.Model):
 # -----------------------------
 
 class SystemSettings(models.Model):
-    # Only one row should exist
-    game_name = models.CharField(max_length=150, default="My Game")
-    game_logo = models.ImageField(upload_to="settings/", null=True, blank=True)
+    game = models.ForeignKey(Game, on_delete=models.CASCADE, related_name="settings")
+    game_name = models.CharField(max_length=255, blank=True)
+    domain = models.CharField(max_length=255, blank=True)
+    description = models.TextField(blank=True)
 
-    # Point rules
-    points_easy = models.IntegerField(default=5)
-    points_medium = models.IntegerField(default=10)
-    points_hard = models.IntegerField(default=15)
+    maintenance_mode = models.BooleanField(default=False)
 
-    # Difficulty toggles
+    points_easy = models.IntegerField(default=0)
+    points_medium = models.IntegerField(default=0)
+    points_hard = models.IntegerField(default=0)
+
     enable_easy = models.BooleanField(default=True)
     enable_medium = models.BooleanField(default=True)
     enable_hard = models.BooleanField(default=True)
 
-    # System preferences
-    maintenance_mode = models.BooleanField(default=False)
-    wallet_conversion_rate = models.DecimalField(max_digits=10, decimal_places=2, default=1.0)
+    game_logo = models.ImageField(upload_to="logos/", blank=True, null=True)
+    banner_image = models.ImageField(upload_to="banners/", blank=True, null=True)
 
-    # Content
-    welcome_message = models.TextField(default="Welcome to the game!")
-    rules_and_terms = models.TextField(default="Game rules and terms go here.")
+    wallet_conversion_rate = models.FloatField(default=1.0)
+    min_withdrawal = models.IntegerField(default=0)
 
-    # Banner image
-    banner_image = models.ImageField(upload_to="settings/", null=True, blank=True)
+    welcome_message = models.TextField(blank=True)
+    rules_and_terms = models.TextField(blank=True)
 
-    def __str__(self):
-        return "System Settings"
+    allow_signups = models.BooleanField(default=True)
+    debug_mode = models.BooleanField(default=False)

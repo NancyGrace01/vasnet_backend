@@ -143,18 +143,36 @@ def user_wallet(request, user_id):
 @api_view(['GET', 'PUT'])
 @permission_classes([IsAuthenticated])
 def system_settings(request):
-    settings_obj, created = SystemSettings.objects.get_or_create(id=1)
+    game_param = request.query_params.get("game")
+
+    if not game_param:
+        return Response({"error": "Missing ?game=<game_name>"}, status=400)
+
+    # 🔄 resolve alias (skillup → SKILLUP NAIJA)
+    alias = GAME_ALIASES.get(game_param.lower(), game_param)
+
+    game = Game.objects.filter(name__iexact=alias).first()
+    if not game:
+        return Response({"error": "Game not found"}, status=404)
+
+    settings_obj, created = SystemSettings.objects.get_or_create(game=game)
 
     if request.method == 'GET':
         serializer = SystemSettingsSerializer(settings_obj)
         return Response(serializer.data)
 
     if request.method == 'PUT':
-        serializer = SystemSettingsSerializer(settings_obj, data=request.data, partial=True)
+        serializer = SystemSettingsSerializer(
+            settings_obj,
+            data=request.data,
+            partial=True
+        )
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data)
+
         return Response(serializer.errors, status=400)
+
 
 
 # -----------------------------
@@ -169,28 +187,58 @@ class GameViewSet(viewsets.ModelViewSet):
 # -----------------------------
 # Category ViewSet
 # -----------------------------
+
+
 @permission_classes([AllowAny])
 class CategoryViewSet(viewsets.ModelViewSet):
-    queryset = Category.objects.all()
+    queryset = Category.objects.select_related("game").all()
     serializer_class = CategorySerializer
 
+    # 🔁 Alias map stays to support slugs from user-end
     def get_queryset(self):
         qs = super().get_queryset()
         game_param = self.request.query_params.get("game")
 
         if game_param:
-            # 🔄 Apply alias mapping (skillup → SKILLUP NAIJA)
-            key = game_param.lower().strip()
-            game_name = GAME_ALIASES.get(key, game_param)
+            raw = game_param.strip().lower()
 
-            # 🎯 If ID → filter by game_id
+            # 🔄 Map slugs → actual DB names
+            game_name = GAME_ALIASES.get(raw, game_param)
+
+            # 1️⃣ If numeric → filter by game_id
             if game_name.isdigit():
                 qs = qs.filter(game_id=int(game_name))
+
+            # 2️⃣ Otherwise → filter by actual game name
             else:
-                # 🎯 Otherwise filter by DB actual name
                 qs = qs.filter(game__name__iexact=game_name)
 
-        return qs
+        return qs.order_by("name")
+
+
+
+# @permission_classes([AllowAny])
+# class CategoryViewSet(viewsets.ModelViewSet):
+#     queryset = Category.objects.all()
+#     serializer_class = CategorySerializer
+
+#     def get_queryset(self):
+#         qs = super().get_queryset()
+#         game_param = self.request.query_params.get("game")
+
+#         if game_param:
+#             # 🔄 Apply alias mapping (skillup → SKILLUP NAIJA)
+#             key = game_param.lower().strip()
+#             game_name = GAME_ALIASES.get(key, game_param)
+
+#             # 🎯 If ID → filter by game_id
+#             if game_name.isdigit():
+#                 qs = qs.filter(game_id=int(game_name))
+#             else:
+#                 # 🎯 Otherwise filter by DB actual name
+#                 qs = qs.filter(game__name__iexact=game_name)
+
+#         return qs
 
 
 
@@ -210,23 +258,37 @@ class QuestionViewSet(viewsets.ModelViewSet):
     serializer_class = QuestionSerializer
     
     def get_queryset(self):
-        queryset = Question.objects.all()
+        qs = Question.objects.select_related("category", "category__game").all()
 
         category = self.request.query_params.get("category")
         difficulty = self.request.query_params.get("difficulty")
-        game = self.request.query_params.get("game")
+        game_param = self.request.query_params.get("game")
 
+        # Filter by category ID
         if category:
-            queryset = queryset.filter(category_id=category)
+            qs = qs.filter(category_id=category)
 
+        # Filter by difficulty
         if difficulty:
-            queryset = queryset.filter(difficulty__iexact=difficulty)
+            qs = qs.filter(difficulty__iexact=difficulty)
 
-        if game:
-            queryset = queryset.filter(category__game__name__iexact=game)
+        # GAME FILTER (alias-safe)
+        if game_param:
+            raw = game_param.strip().lower()
 
-        # Randomize and return
-        return queryset.order_by('?')[:10]
+            # 🔄 Map alias → actual DB name
+            game_name = GAME_ALIASES.get(raw, game_param)
+
+            # If user sends ?game=3 (ID)
+            if game_name.isdigit():
+                qs = qs.filter(category__game_id=int(game_name))
+            else:
+                # If user sends slug/name (goalfest, skillup, naijaiq)
+                qs = qs.filter(category__game__name__iexact=game_name)
+
+        # Return 10 random questions
+        return qs.order_by("?")[:10]
+
 
     @action(detail=False, methods=["POST"], url_path="bulk-upload")
     def bulk_upload(self, request):
@@ -687,23 +749,41 @@ class TransactionViewSet(viewsets.ModelViewSet):
     serializer_class = TransactionSerializer
 
     def get_queryset(self):
-        queryset = Transaction.objects.all().order_by("-created_at")
+        qs = Transaction.objects.select_related("user", "category").all().order_by("-created_at")
 
-        # Filters
-        game = self.request.query_params.get("game")
+        game_param = self.request.query_params.get("game")
         q = self.request.query_params.get("q")
 
-        if game:
-            queryset = queryset.filter(game__iexact=game)
+        # ----------------------------
+        # GAME FILTER (alias-safe)
+        # ----------------------------
+        if game_param:
+            raw = game_param.strip().lower()
 
+            # Map slug/alias → actual DB game name
+            game_name = GAME_ALIASES.get(raw, game_param)
+
+            if game_name.isdigit():
+                # ?game=3
+                qs = qs.filter(category__game_id=int(game_name))
+            else:
+                # ?game=goalfest or name
+                qs = qs.filter(category__game__name__iexact=game_name)
+
+        # ----------------------------
+        # SEARCH FILTER
+        # ----------------------------
         if q:
-            queryset = queryset.filter(
+            qs = qs.filter(
                 Q(user__username__icontains=q) |
                 Q(category__name__icontains=q) |
-                Q(difficulty__icontains=q)
+                Q(difficulty__icontains=q) |
+                Q(amount__icontains=q) |
+                Q(score__icontains=q)
             )
 
-        return queryset
+        return qs
+
 
     
 # -----------------------------
@@ -790,6 +870,18 @@ class WinnerViewSet(viewsets.ModelViewSet):
     queryset = Winner.objects.all()
     serializer_class = WinnerSerializer
 
+    def get_queryset(self):
+        qs = Winner.objects.select_related("user", "game").all()
+        game = self.request.query_params.get("game")
+
+        if game:
+            if game.isdigit():
+                qs = qs.filter(game_id=int(game))
+            else:
+                qs = qs.filter(game__name__iexact=game)
+
+        return qs.order_by("-created_at")
+
     @action(detail=True, methods=['post'])
     def mark_paid(self, request, pk=None):
         winner = self.get_object()
@@ -808,13 +900,32 @@ class RewardHistoryViewSet(viewsets.ModelViewSet):
     serializer_class = RewardHistorySerializer
 
     def get_queryset(self):
-        """
-        Optionally filter by user ID (?user=<id>).
-        """
+        qs = RewardHistory.objects.select_related("user").all().order_by("-created_at")
+
+        # ----------------------------
+        # FILTER BY USER
+        # ----------------------------
         user_id = self.request.query_params.get("user")
-        if user_id:
-            return RewardHistory.objects.filter(user_id=user_id).order_by("-created_at")
-        return RewardHistory.objects.all()
+        if user_id and user_id.isdigit():
+            qs = qs.filter(user_id=int(user_id))
+
+        # ----------------------------
+        # FILTER BY GAME (multi-tenant)
+        # ----------------------------
+        game_param = self.request.query_params.get("game")
+        if game_param:
+            raw = game_param.strip().lower()
+            game_name = GAME_ALIASES.get(raw, game_param)
+
+            if game_name.isdigit():
+                # If numeric → filter using game_id
+                qs = qs.filter(game_id=int(game_name))
+            else:
+                # Filter using game name
+                qs = qs.filter(game__name__iexact=game_name)
+
+        return qs
+
     
 
 @permission_classes([AllowAny])
@@ -895,25 +1006,40 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
     def list(self, request):
         """
-        GET /api/subscriptions/?user_id=...
-        Return subscriptions (optionally filtered by user_id).
+        GET /api/subscriptions/?user_id=...&game=...
+        Admin filtering only. Safe for user flow.
         """
         user_id = request.query_params.get("user_id")
-        qs = Subscription.objects.all().order_by("-created_at")
+        game_param = request.query_params.get("game")
+
+        qs = Subscription.objects.select_related("user").all().order_by("-created_at")
+
+        # Filter by user
         if user_id:
             qs = qs.filter(user_id=user_id)
 
-        data = []
-        for sub in qs:
-            data.append({
-                "id": sub.id,
-                "user": sub.user_id,
-                "plan_type": sub.plan_type,
-                "amount": sub.amount,
-                "is_active": sub.is_active,
-                "created_at": sub.created_at,
-                "expires_at": sub.expires_at,
-            })
+        # 🔥 MULTI-TENANT GAME FILTER (safe)
+        if game_param:
+            raw = game_param.strip().lower()
+
+            # Map alias: skillup → SKILLUP NAIJA
+            game_name = GAME_ALIASES.get(raw, game_param)
+
+            if game_name.isdigit():
+                qs = qs.filter(user__current_game_id=int(game_name))
+            else:
+                qs = qs.filter(user__current_game__name__iexact=game_name)
+
+        # Prepare output
+        data = [{
+            "id": sub.id,
+            "user": sub.user_id,
+            "plan_type": sub.plan_type,
+            "amount": sub.amount,
+            "is_active": sub.is_active,
+            "created_at": sub.created_at,
+            "expires_at": sub.expires_at,
+        } for sub in qs]
 
         return Response(data, status=status.HTTP_200_OK)
 
