@@ -12,7 +12,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
 from django.contrib.auth import get_user_model
-from datetime import timedelta
+from datetime import timedelta, datetime
 from .utils import handle_exception
 from django.db import IntegrityError
 from django.shortcuts import redirect
@@ -529,6 +529,37 @@ class UserViewSet(viewsets.ModelViewSet):
                 # Update total leaderboard points
                 user.total_points = (user.total_points or 0) + points_gained
                 user.save(update_fields=["total_points"])
+                
+                # ------------------------------
+                #  🏆 UPDATE WEEKLY + MONTHLY LEADERBOARD
+                # ------------------------------
+
+                now = timezone.now()
+                current_week = now.isocalendar()[1]
+                current_month = now.month
+
+                # The game MUST be included in reward update.
+                # If your front-end passes `game` — good.
+                # Otherwise, assign SkillUp by default.
+                game_name = request.data.get("game", "skillup")
+                game_obj = Game.objects.filter(name__iexact=game_name).first()
+
+                if not game_obj:
+                    return Response({"error": "Invalid game"}, status=status.HTTP_400_BAD_REQUEST)
+
+                # Fetch or create the user's leaderboard record for this week+month
+                leaderboard_entry, created = Leaderboard.objects.get_or_create(
+                    user=user,
+                    game=game_obj,
+                    week=current_week,
+                    month=current_month,
+                    defaults={"points": 0}
+                )
+
+                # Update points
+                leaderboard_entry.points += points_gained
+                leaderboard_entry.save(update_fields=["points"])
+
 
                 # Create transaction (store client_ref if provided)
                 tx = Transaction.objects.create(
