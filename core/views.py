@@ -208,6 +208,25 @@ class CategoryViewSet(viewsets.ModelViewSet):
 class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all()
     serializer_class = QuestionSerializer
+    
+    def get_queryset(self):
+        queryset = Question.objects.all()
+
+        category = self.request.query_params.get("category")
+        difficulty = self.request.query_params.get("difficulty")
+        game = self.request.query_params.get("game")
+
+        if category:
+            queryset = queryset.filter(category_id=category)
+
+        if difficulty:
+            queryset = queryset.filter(difficulty__iexact=difficulty)
+
+        if game:
+            queryset = queryset.filter(category__game__name__iexact=game)
+
+        # Randomize and return
+        return queryset.order_by('?')[:10]
 
     @action(detail=False, methods=["POST"], url_path="bulk-upload")
     def bulk_upload(self, request):
@@ -325,13 +344,31 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """
-        Supports ?period=weekly or ?period=monthly for leaderboard filtering.
+        Supports:
+        ?period=weekly
+        ?period=monthly
+        ?game=<id or name>
+
         Defaults to all-time leaderboard sorted by total_points.
         """
         period = self.request.query_params.get("period")
+        game = self.request.query_params.get("game")  # <-- NEW
         now = timezone.now()
+
         queryset = User.objects.all()
 
+        # -------------------------------
+        # 🔹 FILTER BY GAME (NEW)
+        # -------------------------------
+        if game:
+            if str(game).isdigit():
+                queryset = queryset.filter(current_game_id=int(game))
+            else:
+                queryset = queryset.filter(current_game__name__iexact=game)
+
+        # -------------------------------
+        # 🔹 PERIOD FILTERS
+        # -------------------------------
         if period == "weekly":
             one_week_ago = now - timedelta(days=7)
             queryset = queryset.annotate(
@@ -354,6 +391,7 @@ class UserViewSet(viewsets.ModelViewSet):
             queryset = queryset.order_by("-total_points")
 
         return queryset
+
 
     # 🧩 Helper — logs all reward activities
     def log_reward(self, user, description, points_earned=0, points_spent=0):
