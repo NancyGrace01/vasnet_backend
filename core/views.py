@@ -508,37 +508,30 @@ class UserViewSet(viewsets.ModelViewSet):
         client_ref = request.data.get("client_ref")
         game_name = request.data.get("game")
 
-        # 2️⃣ Validate points
+        if not client_ref:
+            return Response({"error": "client_ref is required"}, status=400)
+
         try:
             points_gained = int(points_gained)
-        except (ValueError, TypeError):
-            return Response({"error": "Invalid points value"}, status=status.HTTP_400_BAD_REQUEST)
+        except:
+            return Response({"error": "Invalid points value"}, status=400)
 
         if points_gained <= 0:
             return Response({"error": "points_gained must be > 0"}, status=400)
-
-        # 3️⃣ Validate game
-        if not game_name:
-            return Response({"error": "Game name is required"}, status=400)
 
         game_obj = Game.objects.filter(name__iexact=game_name).first()
         if not game_obj:
             return Response({"error": f"Invalid game '{game_name}'"}, status=400)
 
-        # 4️⃣ Idempotency #1 — client_ref provided
-        if client_ref:
-            if Transaction.objects.filter(user=user, metadata__client_ref=client_ref).exists():
-                return Response({"message": "Already processed"}, status=200)
-
-        # 5️⃣ Idempotency #2 — prevent rapid duplicates
-        recent_window = timezone.now() - timedelta(seconds=10)
+        # 3️⃣ STRONG Idempotency (primary protection)
         if Transaction.objects.filter(
             user=user,
-            score=points_gained,
-            difficulty="Game Reward",
-            created_at__gte=recent_window
+            metadata__client_ref=client_ref
         ).exists():
-            return Response({"message": "Duplicate reward ignored"}, status=200)
+            return Response(
+                {"message": "Already processed", "total_points": user.total_points},
+                status=200
+            )
 
         # 6️⃣ Begin atomic block
         try:
@@ -603,8 +596,6 @@ class UserViewSet(viewsets.ModelViewSet):
             status=200
         )
 
-
-        
 
     @action(detail=True, methods=['get'])
     def resolve_account(self, request, pk=None):
