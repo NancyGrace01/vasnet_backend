@@ -192,6 +192,8 @@ CORS_ALLOWED_ORIGINS = [
     "http://localhost:9000",
     "http://127.0.0.1:9000",
     "https://vasnet-frontend.onrender.com",  # future production frontend
+    "http://localhost:5500",
+    "http://127.0.0.1:5500",
 ]
 
 CORS_ALLOW_CREDENTIALS = True
