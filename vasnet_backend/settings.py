@@ -39,7 +39,15 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "https://vasnet-frontend.onrender.com")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = ['127.0.0.1', 'localhost', 'vasnet-backend.onrender.com']
+ALLOWED_HOSTS = [
+    'api.vasnet.ng',
+    'skillupnaija.ng',
+    'naijaiq.ng',
+    'goalfest.ng',
+    'localhost',
+    '127.0.0.1',
+]
+
 
 
 # Application definition
@@ -191,9 +199,12 @@ CORS_ALLOWED_ORIGINS = [
     "https://localhost:5173",
     "http://localhost:9000",
     "http://127.0.0.1:9000",
-    "https://vasnet-frontend.onrender.com",  # future production frontend
     "http://localhost:5500",
     "http://127.0.0.1:5500",
+    "https://skillupnaija.ng",
+    "https://naijaiq.ng",
+    "https://goalfest.ng",
+    
 ]
 
 CORS_ALLOW_CREDENTIALS = True
