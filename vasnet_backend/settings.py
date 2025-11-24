@@ -32,12 +32,12 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 
-BACKEND_URL = os.getenv("BACKEND_URL", "https://vasnet-backend.onrender.com")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "https://vasnet-frontend.onrender.com")
+BACKEND_URL = "http://127.0.0.1:8000/api/"
+FRONTEND_URL = ""
 
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DEBUG', 'True') == 'True'
+DEBUG = True
 
 ALLOWED_HOSTS = [
     'api.vasnet.ng',
@@ -46,6 +46,7 @@ ALLOWED_HOSTS = [
     'goalfest.ng',
     'localhost',
     '127.0.0.1',
+    'vasnetapi.com'
 ]
 
 
@@ -101,22 +102,23 @@ WSGI_APPLICATION = 'vasnet_backend.wsgi.application'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
 
-DATABASE_URL = os.getenv('DATABASE_URL')
+# DATABASE_URL = os.getenv('DATABASE_URL')
 
-# Convert from bytes if needed
-if isinstance(DATABASE_URL, bytes):
-    DATABASE_URL = DATABASE_URL.decode()
+# # Convert from bytes if needed
+# if isinstance(DATABASE_URL, bytes):
+#     DATABASE_URL = DATABASE_URL.decode()
 
-# Raise clear error if missing
-if not DATABASE_URL:
-    raise Exception("DATABASE_URL is not set. Please add it in Railway Variables.")
+# # Raise clear error if missing
+# if not DATABASE_URL:
+#     raise Exception("DATABASE_URL is not set. Please add it in Railway Variables.")
 
 
 DATABASES = {
-    'default': dj_database_url.parse(os.environ.get('DATABASE_URL'), conn_max_age=600)
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+    }
 }
-
-
 
 
 # Password validation
@@ -153,7 +155,11 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = "/static/"
+STATICFILES_DIRS = [BASE_DIR / "static"]
+
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

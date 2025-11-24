@@ -2,7 +2,7 @@
 
 This document lists all API endpoints for the **Vasnet Backend**, currently deployed at:
 
-> **Base URL:** `https://vasnet-backend.onrender.com`
+> **Base URL:** `http://127.0.0.1:8000/api/`
 
 All endpoints are prefixed with `/api/`.
 
@@ -92,11 +92,11 @@ All endpoints are prefixed with `/api/`.
 
 ```bash
 # Signup
-curl -X POST https://vasnet-backend.onrender.com/api/signup/ \
+curl -X POST http://127.0.0.1:8000/api/signup/ \
 -H "Content-Type: application/json" \
 -d '{"username": "Nancy", "email": "nancy@example.com", "phone": "08123456789"}'
 
 # Login
-curl -X POST https://vasnet-backend.onrender.com/api/login/ \
+curl -X POST http://127.0.0.1:8000/api/login/ \
 -H "Content-Type: application/json" \
 -d '{"phone": "08123456789"}'
