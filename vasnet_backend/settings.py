@@ -33,21 +33,14 @@ PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 
 BACKEND_URL = "http://127.0.0.1:8000/api/"
-FRONTEND_URL = ""
+FRONTEND_URL = "http://localhost:5173"
+
 
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = [
-    'api.vasnet.ng',
-    'skillupnaija.ng',
-    'naijaiq.ng',
-    'goalfest.ng',
-    'localhost',
-    '127.0.0.1',
-    'vasnetapi.com'
-]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
 
 
 
@@ -201,22 +194,33 @@ LOGGING = {
 }
 
 CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",  # frontend dev server
+    "http://localhost:5173",  
     "https://localhost:5173",
-    "http://localhost:9000",
-    "http://127.0.0.1:9000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
     "http://localhost:5500",
     "http://127.0.0.1:5500",
-    "https://skillupnaija.ng",
-    "https://naijaiq.ng",
-    "https://goalfest.ng",
+    # "https://skillupnaija.ng",
+    # "https://naijaiq.ng",
+    # "https://goalfest.ng",
     
 ]
 
 CORS_ALLOW_CREDENTIALS = True
 # CORS_REPLACE_HTTPS_REFERER = True
 
-CORS_ALLOW_HEADERS = ["*"]
+# CORS_ALLOW_HEADERS = ["*"]
+CORS_ALLOW_ALL_HEADERS = True
+
+CORS_ALLOW_METHODS = [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+]
+
 
 
 CACHES = {
@@ -226,6 +230,12 @@ CACHES = {
         "TIMEOUT": 180,  
     }
 }
+
+CSRF_TRUSTED_ORIGINS = [
+    "http://127.0.0.1:5500",
+    "http://localhost:5500",
+]
+
 
 
 

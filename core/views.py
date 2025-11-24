@@ -368,29 +368,6 @@ class QuestionViewSet(viewsets.ModelViewSet):
         return Response({"created": created, "errors": errors})
 
 
-# class QuestionViewSet(viewsets.ModelViewSet):
-#     queryset = Question.objects.all()
-#     serializer_class = QuestionSerializer
-
-
-#     def get_queryset(self):
-#         category_id = self.request.query_params.get("category")
-#         difficulty = self.request.query_params.get("difficulty")
-
-#         queryset = Question.objects.all()
-#         if category_id:
-#          queryset = queryset.filter(category_id=category_id)
-#         if difficulty:
-#          queryset = queryset.filter(difficulty__iexact=difficulty)
-
-#          # ✅ Randomize order
-#         queryset = list(queryset)
-#         random.shuffle(queryset)
-
-#         return queryset
-
-
-
 
 # -----------------------------
 # User ViewSet
