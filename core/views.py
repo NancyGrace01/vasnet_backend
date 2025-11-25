@@ -11,12 +11,14 @@ from .serializers import *
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
-from django.contrib.auth import get_user_model
+from django.contrib.auth import get_user_model, authenticate
 from datetime import timedelta, datetime
 from .utils import handle_exception
 from django.db import IntegrityError, transaction
 from django.shortcuts import redirect
 from django.db.models.functions import Coalesce
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
 
 
 
@@ -138,42 +140,65 @@ def user_wallet(request, user_id):
         "wallet_points": user.wallet_points,
         "total_points": user.total_points
     }, status=status.HTTP_200_OK)
+
+
+@permission_classes([AllowAny])
+class AdminUserViewSet(viewsets.ModelViewSet):
+    queryset = AdminUser.objects.all().order_by("-id")
+    serializer_class = AdminUserSerializer
+
+    @action(detail=True, methods=["post"])
+    def toggle_active(self, request, pk=None):
+        user = self.get_object()
+        user.status = "inactive" if user.status == "active" else "active"
+        user.save()
+        return Response({"status": user.status})
+
+    @action(detail=True, methods=["post"])
+    def change_password(self, request, pk=None):
+        user = self.get_object()
+        current = request.data.get("current_password")
+        new = request.data.get("new_password")
+
+        if not user.check_password(current):
+            return Response(
+                {"error": "Incorrect current password"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user.set_password(new)
+        user.save()
+        return Response({"success": True})
     
 
-@api_view(['GET', 'PUT'])
-@permission_classes([IsAuthenticated])
-def system_settings(request):
-    game_param = request.query_params.get("game")
+@permission_classes([AllowAny])
+class AdminLoginView(APIView):
 
-    if not game_param:
-        return Response({"error": "Missing ?game=<game_name>"}, status=400)
+    def post(self, request):
+        email = request.data.get("email")
+        password = request.data.get("password")
 
-    # 🔄 resolve alias (skillup → SKILLUP NAIJA)
-    alias = GAME_ALIASES.get(game_param.lower(), game_param)
+        if not email or not password:
+            return Response({"error": "Email and password are required"}, status=400)
 
-    game = Game.objects.filter(name__iexact=alias).first()
-    if not game:
-        return Response({"error": "Game not found"}, status=404)
+        try:
+            user = AdminUser.objects.get(email=email)
+        except AdminUser.DoesNotExist:
+            return Response({"error": "Invalid email or password"}, status=400)
 
-    settings_obj, created = SystemSettings.objects.get_or_create(game=game)
+        if not user.check_password(password):
+            return Response({"error": "Invalid email or password"}, status=400)
 
-    if request.method == 'GET':
-        serializer = SystemSettingsSerializer(settings_obj)
-        return Response(serializer.data)
+        if user.status == "inactive":
+            return Response({"error": "Your account is disabled"}, status=403)
 
-    if request.method == 'PUT':
-        serializer = SystemSettingsSerializer(
-            settings_obj,
-            data=request.data,
-            partial=True
-        )
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-
-        return Response(serializer.errors, status=400)
+        return Response({
+            "success": True,
+            "admin": AdminUserSerializer(user).data,
+        })
 
 
+    
 
 # -----------------------------
 # Game ViewSet
@@ -214,40 +239,6 @@ class CategoryViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(game__name__iexact=game_name)
 
         return qs.order_by("name")
-
-
-
-# @permission_classes([AllowAny])
-# class CategoryViewSet(viewsets.ModelViewSet):
-#     queryset = Category.objects.all()
-#     serializer_class = CategorySerializer
-
-#     def get_queryset(self):
-#         qs = super().get_queryset()
-#         game_param = self.request.query_params.get("game")
-
-#         if game_param:
-#             # 🔄 Apply alias mapping (skillup → SKILLUP NAIJA)
-#             key = game_param.lower().strip()
-#             game_name = GAME_ALIASES.get(key, game_param)
-
-#             # 🎯 If ID → filter by game_id
-#             if game_name.isdigit():
-#                 qs = qs.filter(game_id=int(game_name))
-#             else:
-#                 # 🎯 Otherwise filter by DB actual name
-#                 qs = qs.filter(game__name__iexact=game_name)
-
-#         return qs
-
-
-
-    # def get_queryset(self):
-    #     game_name = self.request.query_params.get('game')
-    #     if game_name:
-    #         return Category.objects.filter(game__name__icontains=game_name)
-    #     return super().get_queryset()
-
 
 # -----------------------------
 # Question ViewSet

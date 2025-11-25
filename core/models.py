@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
 from datetime import timedelta
+from django.contrib.auth.hashers import make_password, check_password
 
 # -----------------------------
 # 1.  Game (Naija IQ, SkillUp Naija, GoalFest)
@@ -175,33 +176,29 @@ class Subscription(models.Model):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
 
 # -----------------------------
-# 10.  System Settings
+# 10.  Admin User
 # -----------------------------
 
-class SystemSettings(models.Model):
-    game = models.ForeignKey(Game, on_delete=models.CASCADE, related_name="settings")
-    game_name = models.CharField(max_length=255, blank=True)
-    domain = models.CharField(max_length=255, blank=True)
-    description = models.TextField(blank=True)
+class AdminUser(models.Model):
+    STATUS_CHOICES = (
+        ("active", "Active"),
+        ("inactive", "Inactive"),
+    )
 
-    maintenance_mode = models.BooleanField(default=False)
+    full_name = models.CharField(max_length=200)
+    email = models.EmailField(unique=True)
+    phone = models.CharField(max_length=20, blank=True)
+    password = models.CharField(max_length=255)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="active")
 
-    points_easy = models.IntegerField(default=0)
-    points_medium = models.IntegerField(default=0)
-    points_hard = models.IntegerField(default=0)
+    date_created = models.DateTimeField(auto_now_add=True)
 
-    enable_easy = models.BooleanField(default=True)
-    enable_medium = models.BooleanField(default=True)
-    enable_hard = models.BooleanField(default=True)
+    def set_password(self, raw_password):
+        self.password = make_password(raw_password)
 
-    game_logo = models.ImageField(upload_to="logos/", blank=True, null=True)
-    banner_image = models.ImageField(upload_to="banners/", blank=True, null=True)
+    def check_password(self, raw_password):
+        return check_password(raw_password, self.password)
 
-    wallet_conversion_rate = models.FloatField(default=1.0)
-    min_withdrawal = models.IntegerField(default=0)
+    def __str__(self):
+        return self.full_name
 
-    welcome_message = models.TextField(blank=True)
-    rules_and_terms = models.TextField(blank=True)
-
-    allow_signups = models.BooleanField(default=True)
-    debug_mode = models.BooleanField(default=False)

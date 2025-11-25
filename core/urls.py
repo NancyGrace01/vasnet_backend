@@ -8,8 +8,8 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 from . import views
-from .api_admin import AdminLoginView
-from .api_admin_kpis import AdminKPIsView
+# from .api_admin import AdminLoginView
+# from .api_admin_kpis import AdminKPIsView
 
 
 router = routers.DefaultRouter()
@@ -22,6 +22,7 @@ router.register(r'leaderboard', LeaderboardViewSet, basename='leaderboard')
 router.register(r'winners', WinnerViewSet)
 router.register(r'reward-history', RewardHistoryViewSet, basename='reward-history')
 router.register(r'subscriptions', SubscriptionViewSet, basename='subscription')
+router.register(r"admin-users", AdminUserViewSet)
 
 
 
@@ -29,7 +30,6 @@ urlpatterns = [
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),
-    path("settings/", system_settings),
+    # path("admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),
     path("admin-login/", AdminLoginView.as_view(), name="admin-login"),
-    path("admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

@@ -72,17 +72,6 @@ class UserSerializer(serializers.ModelSerializer):
         ]
 
 
-
-# class LeaderboardSerializer(serializers.ModelSerializer):
-#     user = serializers.StringRelatedField()
-#     game = serializers.StringRelatedField()
-
-#     class Meta:
-#         model = Leaderboard
-#         fields = ['id', 'user', 'game', 'points', 'week', 'month', 'created_at']
-        
-
-
 class WinnerSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField()
     game = serializers.StringRelatedField()
@@ -105,9 +94,32 @@ class RewardHistorySerializer(serializers.ModelSerializer):
             "balance_after",
             "created_at"
         ]
-
-class SystemSettingsSerializer(serializers.ModelSerializer):
+        
+class AdminUserSerializer(serializers.ModelSerializer):
     class Meta:
-        model = SystemSettings
-        fields = "__all__"
+        model = AdminUser
+        fields = [
+            "id", "full_name", "email", "phone",
+            "status", "date_created", "password"
+        ]
+        extra_kwargs = {
+            "password": {"write_only": True},
+        }
+
+    def create(self, validated_data):
+        password = validated_data.pop("password", None)
+        user = AdminUser(**validated_data)
+        if password:
+            user.set_password(password)
+        user.save()
+        return user
+
+    def update(self, instance, validated_data):
+        password = validated_data.pop("password", None)
+        for k, v in validated_data.items():
+            setattr(instance, k, v)
+        if password:
+            instance.set_password(password)
+        instance.save()
+        return instance
 
