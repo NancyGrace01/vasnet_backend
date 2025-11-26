@@ -773,59 +773,46 @@ class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
         current_week = now.isocalendar()[1]
         current_month = now.month
 
-        # 🧩 Base queryset: all active users
+        # Base queryset: only users for that game
         qs = User.objects.filter(is_active=True)
 
-        # 🏆 All-Time Leaderboard (uses User.total_points)
+        if game_name:
+            qs = qs.filter(current_game__iexact=game_name)
+
+        # -------------------------------
+        # 🏆 ALL-TIME LEADERBOARD
+        # -------------------------------
         if not period or period == "all":
-            qs = qs.order_by("-total_points")
+            return qs.order_by("-total_points")[:10]
 
-        # 🕒 Weekly Leaderboard
+        # -------------------------------
+        # 🕒 WEEKLY LEADERBOARD
+        # -------------------------------
         elif period == "weekly":
-            leaderboard_entries = Leaderboard.objects.filter(
-                week=current_week
-            )
-            if game_name:
-                leaderboard_entries = leaderboard_entries.filter(game__name__icontains=game_name)
+            return (
+                qs.annotate(
+                    weekly_points=Sum(
+                        "leaderboard__points",
+                        filter=Q(leaderboard__week=current_week, leaderboard__game__name__iexact=game_name)
+                    )
+                )
+                .order_by("-weekly_points")
+            )[:10]
 
-            # Aggregate total weekly points per user
-            user_points = (
-                leaderboard_entries
-                .values("user")
-                .annotate(total_points=Sum("points"))
-                .order_by("-total_points")
-            )
-
-            user_ids = [u["user"] for u in user_points]
-            preserved_order = {uid: i for i, uid in enumerate(user_ids)}
-
-            qs = qs.filter(id__in=user_ids).annotate(
-                weekly_points=Sum("leaderboard__points", filter=Q(leaderboard__week=current_week))
-            ).order_by("-weekly_points")
-
-        # 📆 Monthly Leaderboard
+        # -------------------------------
+        # 📆 MONTHLY LEADERBOARD
+        # -------------------------------
         elif period == "monthly":
-            leaderboard_entries = Leaderboard.objects.filter(
-                month=current_month
-            )
-            if game_name:
-                leaderboard_entries = leaderboard_entries.filter(game__name__icontains=game_name)
+            return (
+                qs.annotate(
+                    monthly_points=Sum(
+                        "leaderboard__points",
+                        filter=Q(leaderboard__month=current_month, leaderboard__game__name__iexact=game_name)
+                    )
+                )
+                .order_by("-monthly_points")
+            )[:10]
 
-            user_points = (
-                leaderboard_entries
-                .values("user")
-                .annotate(total_points=Sum("points"))
-                .order_by("-total_points")
-            )
-
-            user_ids = [u["user"] for u in user_points]
-            preserved_order = {uid: i for i, uid in enumerate(user_ids)}
-
-            qs = qs.filter(id__in=user_ids).annotate(
-                monthly_points=Sum("leaderboard__points", filter=Q(leaderboard__month=current_month))
-            ).order_by("-monthly_points")
-
-        return qs[:10]
 
 
 
@@ -925,7 +912,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
             paystack_amount = amount * 100  # convert naira -> kobo
-            callback_url = f"{settings.BACKEND_URL.rstrip('/')}/api/subscriptions/verify_payment/"
+            callback_url = f"{settings.BACKEND_URL.rstrip('/')}/subscriptions/verify_payment/"
 
             payload = {
                 "email": user.email or "testuser@vasnet.com",

@@ -32,8 +32,8 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 
-BACKEND_URL = "http://127.0.0.1:8000/api/"
-FRONTEND_URL = "http://localhost:5173"
+BACKEND_URL = "https://vasnetapi.pythonanywhere.com/api/"
+FRONTEND_URL = "https://goalfest.ng"
 
 
 
@@ -201,9 +201,9 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:5500",
     "http://127.0.0.1:5500",
-    # "https://skillupnaija.ng",
-    # "https://naijaiq.ng",
-    # "https://goalfest.ng",
+    "https://skillupnaija.ng",
+    "https://naijaiq.ng",
+    "https://goalfest.ng",
     
 ]
 
