@@ -33,7 +33,12 @@ PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 
 BACKEND_URL = "https://vasnetapi.pythonanywhere.com/api/"
-FRONTEND_URL = "https://goalfest.ng"
+FRONTEND_URLS = {
+    "goalfest": "https://goalfest.ng",
+    "skillup": "https://skillupnaija.ng",
+    "naijaiq": "https://naijaiq.ng",
+}
+ 
 
 
 
@@ -149,8 +154,11 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = "/static/"
-STATICFILES_DIRS = [BASE_DIR / "static"]
+STATIC_URL = '/static/'
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+STATICFILES_DIRS = [
+    os.path.join(BASE_DIR, 'static'),
+]
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
@@ -201,10 +209,14 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:5500",
     "http://127.0.0.1:5500",
-    "https://skillupnaija.ng",
-    "https://naijaiq.ng",
     "https://goalfest.ng",
+    "https://www.goalfest.ng",
     
+    "https://naijaiq.ng",
+    "https://www.naijaiq.ng",
+
+    "https://skillupnaija.ng",
+    "https://www.skillupnaija.ng",
 ]
 
 CORS_ALLOW_CREDENTIALS = True

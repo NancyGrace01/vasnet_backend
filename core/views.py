@@ -1,5 +1,6 @@
 import os, random
 import requests
+import urllib.parse
 import pandas as pd
 from django.conf import settings
 from rest_framework import viewsets, permissions, generics, status
@@ -881,7 +882,6 @@ class RewardHistoryViewSet(viewsets.ModelViewSet):
 
         return qs
 
-    
 
 @permission_classes([AllowAny])
 class SubscriptionViewSet(viewsets.ViewSet):
@@ -891,10 +891,14 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=["post"])
     def initialize_payment(self, request):
+        """
+        Prepare Paystack payment and include game name inside metadata.
+        """
         try:
             user_id = request.data.get("user_id")
             amount = request.data.get("amount")
             plan = request.data.get("plan", "daily")
+            game = (request.data.get("game") or "").lower()  # NEW: accept game from frontend
 
             if not user_id or not amount:
                 return Response({"error": "Missing user_id or amount"}, status=status.HTTP_400_BAD_REQUEST)
@@ -911,17 +915,18 @@ class SubscriptionViewSet(viewsets.ViewSet):
             if not settings.PAYSTACK_SECRET_KEY:
                 return Response({"error": "Paystack key not configured"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-            paystack_amount = amount * 100  # convert naira -> kobo
+            paystack_amount = amount * 100  # naira -> kobo
             callback_url = f"{settings.BACKEND_URL.rstrip('/')}/subscriptions/verify_payment/"
 
             payload = {
-                "email": user.email or "testuser@vasnet.com",
+                "email": user.email or "test@vasnet.com",
                 "amount": paystack_amount,
                 "callback_url": callback_url,
                 "metadata": {
                     "user_id": user.id,
                     "plan": plan,
                     "amount": amount,
+                    "game": game,  # NEW — ensure game sent
                 },
             }
 
@@ -944,10 +949,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
             data = response.json()
 
             if response.status_code != 200 or not data.get("status"):
-                return Response(
-                    {"error": "Paystack initialization failed", "details": data},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+                return Response({"error": "Paystack initialization failed", "details": data}, status=status.HTTP_400_BAD_REQUEST)
 
             return Response(data, status=status.HTTP_200_OK)
 
@@ -956,7 +958,6 @@ class SubscriptionViewSet(viewsets.ViewSet):
             print("🔥 Initialize payment error:", e)
             traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
 
 
     def list(self, request):
@@ -980,7 +981,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
             # Map alias: skillup → SKILLUP NAIJA
             game_name = GAME_ALIASES.get(raw, game_param)
 
-            if game_name.isdigit():
+            if str(game_name).isdigit():
                 qs = qs.filter(user__current_game_id=int(game_name))
             else:
                 qs = qs.filter(user__current_game__name__iexact=game_name)
@@ -997,6 +998,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
         } for sub in qs]
 
         return Response(data, status=status.HTTP_200_OK)
+
 
     @action(detail=False, methods=["post"])
     def cancel(self, request):
@@ -1018,11 +1020,12 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
         return Response({"message": "Subscription cancelled successfully"}, status=status.HTTP_200_OK)
 
+
     @action(detail=False, methods=["get"])
     def verify_payment(self, request):
         """
-        Paystack will call this (or you redirect here with reference). We verify,
-        credit the wallet (coins) — and create a Subscription record with expiry.
+        Paystack callback → verify → credit coins → activate subscription → redirect to the correct frontend.
+        Only changed: the frontend selection / redirect logic is more robust and normalizes keys.
         """
         try:
             reference = request.query_params.get("reference")
@@ -1034,48 +1037,94 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 "Content-Type": "application/json",
             }
 
-            # Verify payment with Paystack
-            response = requests.get(f"https://api.paystack.co/transaction/verify/{reference}", headers=headers)
+            response = requests.get(
+                f"https://api.paystack.co/transaction/verify/{reference}",
+                headers=headers
+            )
             data = response.json()
 
             if response.status_code != 200 or not data.get("status"):
                 return Response({"error": "Verification failed", "details": data}, status=status.HTTP_400_BAD_REQUEST)
 
-            transaction_data = data.get("data", {})
-            metadata = transaction_data.get("metadata", {})
+            tx = data.get("data", {}) or {}
+            metadata = tx.get("metadata", {}) or {}
 
             user_id = metadata.get("user_id")
             plan = metadata.get("plan", "daily")
-            amount_kobo = int(transaction_data.get("amount", 0))
-            amount_naira = amount_kobo / 100  # kobo → ₦
+            amount_kobo = int(tx.get("amount", 0))
+            amount_naira = amount_kobo / 100
+
+            # Determine correct game (priority: metadata.game -> user's current_game -> fallback)
+            raw_game = (metadata.get("game") or "").strip().lower()
+            if raw_game:
+                # resolve alias if exists
+                resolved_game = GAME_ALIASES.get(raw_game, raw_game)
+                game_name = str(resolved_game).strip().lower()
+            else:
+                # try from user's current_game
+                game_name_val = User.objects.filter(id=user_id).values_list("current_game__name", flat=True).first()
+                game_name = (game_name_val or "").strip().lower()
+
+            # Build a normalized FRONTEND_URLS map (keys lowercased + stripped)
+            frontend = None
+            try:
+                raw_frontend_map = getattr(settings, "FRONTEND_URLS", {}) or {}
+                normalized_frontend_map = {}
+                for k, v in raw_frontend_map.items():
+                    if k is None:
+                        continue
+                    norm_key = str(k).strip().lower()
+                    normalized_frontend_map[norm_key] = v
+
+                    # also map known aliases to the same value when possible
+                    # if the canonical name exists in aliases, map aliases -> same frontend
+                    # (reverse GAME_ALIASES: canonical -> [aliases])
+                # try direct lookup by normalized game_name
+                if game_name and game_name in normalized_frontend_map:
+                    frontend = normalized_frontend_map[game_name]
+                else:
+                    # try resolving via GAME_ALIASES: e.g., 'skillup' -> 'skillup naija' -> find that key
+                    if game_name:
+                        candidate = GAME_ALIASES.get(game_name)
+                        if candidate:
+                            candidate_key = str(candidate).strip().lower()
+                            frontend = normalized_frontend_map.get(candidate_key)
+                    # try a 'default' key if present in FRONTEND_URLS
+                    if not frontend:
+                        frontend = normalized_frontend_map.get("default") or raw_frontend_map.get("default")
+            except Exception:
+                frontend = None
+
+            if not frontend:
+                # final fallback
+                frontend = "https://goalfest.ng"
 
             user = User.objects.filter(id=user_id).first()
             if not user:
-                return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+                # failed user lookup — send user to frontend failure page
+                failure_url = f"{frontend.rstrip('/')}/subscription/verify-success?status=failed"
+                return redirect(failure_url)
 
-            # convert to coins (your existing rule): ₦1 = 10 coins
+            # Convert ₦ → coins
             rp_added = int(amount_naira * 10)
 
-            # 1) Deactivate previous active subscriptions for this user
+            # Deactivate old subscriptions
             Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
 
-            # 2) Create new subscription record
-            expires_at = timezone.now()
-            if plan == "daily":
-                expires_at = timezone.now() + timedelta(hours=24)
-            else:  # weekly
-                expires_at = timezone.now() + timedelta(days=7)
+            # Create new subscription
+            now = timezone.now()
+            expires_at = now + (timedelta(hours=24) if plan == "daily" else timedelta(days=7))
 
-            new_sub = Subscription.objects.create(
+            Subscription.objects.create(
                 user=user,
                 plan_type=plan,
                 amount=int(amount_naira),
                 is_active=True,
-                created_at=timezone.now(),
+                created_at=now,
                 expires_at=expires_at
             )
 
-            # 3) Update wallet and create transaction + reward history
+            # Credit wallet
             user.wallet_points += rp_added
             user.save(update_fields=["wallet_points"])
 
@@ -1094,14 +1143,24 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 balance_after=user.wallet_points,
             )
 
-            # 4) Redirect to frontend success page (existing behavior)
-            success_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=success&amount={amount_naira}&rp={rp_added}&plan={plan}"
+            # Final redirect to frontend
+            params = {
+                "status": "success",
+                "amount": amount_naira,
+                "rp": rp_added,
+                "plan": plan
+            }
+            query = urllib.parse.urlencode(params)
+            success_url = f"{frontend.rstrip('/')}/subscription/verify-success?{query}"
+
             return redirect(success_url)
 
         except Exception as e:
             print("🔥 Verify payment error:", e)
-            error_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/verify-success?status=failed"
-            return redirect(error_url)
+            # fallback redirect (avoid tuple errors)
+            fallback = "https://goalfest.ng"
+            return redirect(f"{fallback}/subscription/verify-success?status=failed")
+
 
     
 
