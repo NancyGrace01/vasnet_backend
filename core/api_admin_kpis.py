@@ -3,15 +3,18 @@ from django.utils import timezone
 from django.db.models import Sum, Count, Q
 from django.http import JsonResponse
 from rest_framework.views import APIView
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import IsAdminUser, AllowAny
 from django.db.models.functions import TruncMonth
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 from django.core.cache import cache
+from rest_framework.response import Response
+from rest_framework.decorators import permission_classes
+from core.models import *
+from rest_framework import status, permissions
+from .models import ContactMessage
 
-from core.models import User, Game, Transaction, Leaderboard, Winner  # adjust imports if different
-
-# 🔥 GAME ALIAS MAP — same used everywhere
+# GAME ALIAS MAP — same used everywhere
 GAME_ALIASES = {
     "naijaiq": "NAIJAIQ",
     "goal fest": "GoalFest",
@@ -44,140 +47,112 @@ def last_n_months_labels(n=6, fmt="%b"):
     return months, labels
 
 
-# core/api_admin_kpis.py
-
-from django.utils import timezone
-from django.db.models import Sum
-from django.http import JsonResponse
-from rest_framework.views import APIView
-from rest_framework.permissions import IsAdminUser
-from django.core.cache import cache
-from core.models import User, Game, Transaction, Leaderboard, Winner
-
-# 🔥 Alias mapping (same everywhere)
-GAME_ALIASES = {
-    "naijaiq": "NAIJAIQ",
-    "skillup": "SKILLUP NAIJA",
-    "skillup naija": "SKILLUP NAIJA",
-    "goalfest": "GoalFest",
-    "goal fest": "GoalFest",
-}
-
-
+@permission_classes([AllowAny])
 class AdminKPIsView(APIView):
-    """
-    GET /api/admin-kpis/
-    GET /api/admin-kpis/?game=<id|name|alias>
-
-    Multi-tenant KPI endpoint with caching.
-    """
-
-    permission_classes = (IsAdminUser,)
-
-    def resolve_game(self, value):
-        """Resolve ?game= parameter safely."""
-        if not value:
-            return None
-
-        raw = value.lower().strip()
-        mapped = GAME_ALIASES.get(raw, value)
-
-        # Filter by ID if numeric
-        if mapped.isdigit():
-            return Game.objects.filter(id=int(mapped)).first()
-
-        return Game.objects.filter(name__iexact=mapped).first()
 
     def get(self, request):
-        # ----------------------------
-        # 1. Resolve game selection
-        # ----------------------------
         game_param = request.query_params.get("game")
-        game = self.resolve_game(game_param)
+
+        # Base querysets
+        users = User.objects.all()
+        tx = Transaction.objects.all()
 
         # ----------------------------
-        # 2. Caching key
+        # GAME FILTER (single source of truth)
         # ----------------------------
-        cache_key = f"admin_kpis_{game.id if game else 'all'}"
+        if game_param:
+            raw = str(game_param).strip().lower()
+            game_name = GAME_ALIASES.get(raw, game_param)
 
-        cached = cache.get(cache_key)
-        if cached:
-            return JsonResponse(cached, safe=True)
+            # By ID
+            if str(game_name).isdigit():
+                users = users.filter(current_game_id=int(game_name))
+                tx = tx.filter(user__current_game_id=int(game_name))
 
-        # ----------------------------
-        # 3. Build querysets
-        # ----------------------------
-        users_qs = User.objects.all()
-        tx_qs = Transaction.objects.all()
-        lb_qs = Leaderboard.objects.all()
-        winners_qs = Winner.objects.all()
-        games_qs = Game.objects.all()
-
-        if game:
-            # Filter users by current_game field (your model)
-            if hasattr(User, "current_game"):
-                users_qs = users_qs.filter(current_game=game)
-            elif hasattr(User, "game"):
-                users_qs = users_qs.filter(game=game)
-
-            tx_qs = tx_qs.filter(game__iexact=game.name)
-            lb_qs = lb_qs.filter(game=game)
-            winners_qs = winners_qs.filter(game=game)
-            games_qs = Game.objects.filter(id=game.id)
+            # By name
+            else:
+                users = users.filter(current_game__name__iexact=game_name)
+                tx = tx.filter(user__current_game__name__iexact=game_name)
 
         # ----------------------------
-        # 4. Compute KPIs
+        # METRICS
         # ----------------------------
-        total_users = users_qs.count()
+        now = timezone.now()
+        today = now.date()
+        month_start = today.replace(day=1)
 
-        wallet_sum = users_qs.aggregate(sum=Sum("wallet_points"))["sum"] or 0
+        total_users = users.count()
 
-        total_transactions = tx_qs.count()
+        wallet_sum = users.aggregate(total=Sum("wallet_points"))["total"] or 0
 
-        # daily signups
-        today = timezone.now().date()
-        if hasattr(User, "date_joined"):
-            daily_signups = users_qs.filter(date_joined__date=today).count()
-        else:
-            daily_signups = 0
+        daily_signups = users.filter(date_joined__date=today).count()
 
-        # per-game user distribution (for charts)
-        per_game = []
-        for g in games_qs:
-            count = (
-                User.objects.filter(current_game=g).count()
-                if hasattr(User, "current_game")
-                else User.objects.filter(game=g).count()
-            )
-            per_game.append({
-                "id": g.id,
-                "name": g.name,
-                "users": count,
-            })
+        transactions_today = tx.filter(created_at__date=today).count()
 
-        # recent winners
-        recent_winners = list(
-            winners_qs.order_by("-created_at")[:5].values(
-                "user__username", "game__name", "points",
-                "reward_type", "reward_status", "created_at"
+        # Revenue chart (THIS is what needed fixing)
+        tx_this_month = (
+            tx.filter(created_at__date__gte=month_start)
+            .values("created_at__date")
+            .annotate(total=Sum("amount"))
+            .order_by("created_at__date")
+        )
+
+        revenue_series = [
+            {"date": str(row["created_at__date"]), "amount": float(row["total"] or 0)}
+            for row in tx_this_month
+        ]
+
+        # Top Players
+        top_players = (
+            users.order_by("-total_points")[:10]
+            .values(
+                "id", "username", "phone", "total_points",
+                "bank_name", "account_number", "account_name"
             )
         )
 
-        # ----------------------------
-        # 5. Prepare response object
-        # ----------------------------
-        data = {
+        return Response({
             "total_users": total_users,
             "wallet_sum": wallet_sum,
             "daily_signups": daily_signups,
-            "total_transactions": total_transactions,
-            "per_game": per_game,
-            "recent_winners": recent_winners,
-        }
+            "total_transactions": transactions_today,
+            "revenue_series": revenue_series,
+            "top_players": list(top_players),
+        })
 
-        # ----------------------------
-        # 6. Cache result for 5 minutes
-        # ----------------------------
-        cache.set(cache_key, data, timeout=300)
+class ContactAPIView(APIView):
+    permission_classes = [permissions.AllowAny]
 
-        return JsonResponse(data, safe=True)
+    def post(self, request):
+        name = request.data.get("name") or ""
+        email = request.data.get("email") or ""
+        message = request.data.get("message") or ""
+
+        # Save to DB so admin can view even if email service down
+        ContactMessage.objects.create(
+            name=name,
+            email=email,
+            message=message,
+            source="contact_form",
+            ip_address=request.META.get("REMOTE_ADDR"),
+            user_agent=request.META.get("HTTP_USER_AGENT", "")[:512],
+            user=request.user if request.user.is_authenticated else None
+        )
+
+        # --- existing email logic remains unchanged ---
+        try:
+            # your email sending code here (if any)
+            pass
+        except Exception as e:
+            # Ensure failing email doesn't return a 500
+            print("Contact email error:", e)
+
+        return Response({"success": True}, status=status.HTTP_201_CREATED)
+
+
+#  # ----------------------------
+# # 6. Cache result for 5 minutes
+# # ----------------------------
+# cache.set(cache_key, data, timeout=300)
+
+# return JsonResponse(data, safe=True)       

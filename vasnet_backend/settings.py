@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 from pathlib import Path
 
 import os
+
 from dotenv import load_dotenv
 import dj_database_url
 load_dotenv()  # loads .env file if present
@@ -53,6 +54,8 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "vasnetapi.pythonanywhere.com"]
 # Application definition
 
 INSTALLED_APPS = [
+    'corsheaders',
+    'rest_framework',
     'core.apps.CoreConfig',
     'django.contrib.admin',
     'django.contrib.auth',
@@ -60,9 +63,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'rest_framework',
     "rest_framework.authtoken",
-    'corsheaders',
 ]
 
 MIDDLEWARE = [
@@ -187,6 +188,16 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20, 
 }
 
+from datetime import timedelta
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(hours=4),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ROTATE_REFRESH_TOKENS": False,
+    "BLACKLIST_AFTER_ROTATION": False,
+}
+
+
 
 LOGGING = {
     'version': 1,
@@ -222,7 +233,7 @@ CORS_ALLOWED_ORIGINS = [
 CORS_ALLOW_CREDENTIALS = True
 # CORS_REPLACE_HTTPS_REFERER = True
 
-# CORS_ALLOW_HEADERS = ["*"]
+CORS_ALLOW_HEADERS = ["*"]
 CORS_ALLOW_ALL_HEADERS = True
 
 CORS_ALLOW_METHODS = [
@@ -248,6 +259,19 @@ CSRF_TRUSTED_ORIGINS = [
     "http://127.0.0.1:5500",
     "http://localhost:5500",
 ]
+
+
+
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = "mail.privateemail.com"
+EMAIL_PORT = 587
+EMAIL_USE_TLS = True
+
+EMAIL_HOST_USER = "info@vasnettechnologies.com"
+EMAIL_HOST_PASSWORD = "_)Vasnet."
+
+DEFAULT_FROM_EMAIL = "info@vasnettechnologies.com"
+
 
 
 

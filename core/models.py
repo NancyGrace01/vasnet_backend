@@ -3,6 +3,7 @@ from django.contrib.auth.models import AbstractUser
 from django.utils import timezone
 from datetime import timedelta
 from django.contrib.auth.hashers import make_password, check_password
+from django.conf import settings
 
 # -----------------------------
 # 1.  Game (Naija IQ, SkillUp Naija, GoalFest)
@@ -20,26 +21,33 @@ class Game(models.Model):
 # -----------------------------
 # 2.  Custom User
 # -----------------------------
+
 class User(AbstractUser):
-    phone = models.CharField(max_length=15, unique=True)
+    phone = models.CharField(max_length=15, unique=False, null=True, blank=True)
+
     wallet_points = models.PositiveIntegerField(default=300)
     total_points = models.PositiveIntegerField(default=0)
     current_game = models.ForeignKey(
-        Game, on_delete=models.SET_NULL, null=True, blank=True, related_name="users",)
+        'core.Game', on_delete=models.SET_NULL, null=True, blank=True, related_name="users"
+    )
     is_admin = models.BooleanField(default=False)
-    
+
     bank_name = models.CharField(max_length=100, blank=True, null=True)
     account_number = models.CharField(max_length=20, blank=True, null=True)
     account_name = models.CharField(max_length=100, blank=True, null=True)
-    
+
     def has_active_subscription(self):
         sub = Subscription.objects.filter(user=self, is_active=True).first()
         return bool(sub and sub.expires_at and sub.expires_at > timezone.now())
 
-
-
     def __str__(self):
         return self.username or self.phone
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["phone", "current_game"], name="unique_phone_per_game"),
+        ]
+
 
 
 # -----------------------------
@@ -102,15 +110,31 @@ class Transaction(models.Model):
 # 6.  Leaderboard
 # -----------------------------
 class Leaderboard(models.Model):
+    ENTRY_TYPES = (
+        ("reward", "Reward Points"),    
+        ("topup", "Wallet Topup Coins"), 
+    )
+    
     game = models.ForeignKey(Game, on_delete=models.CASCADE)
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     points = models.IntegerField(default=0)
     week = models.IntegerField()
     month = models.IntegerField()
+    entry_type = models.CharField(max_length=20, choices=ENTRY_TYPES, default="reward")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        unique_together = ('game', 'user', 'week', 'month')
+        unique_together = ('game', 'user', 'week', 'month', 'entry_type')
+        
+    def save(self, *args, **kwargs):
+        if not self.pk:  # Only on first create
+            created = self.created_at or timezone.now()
+            self.week = created.isocalendar().week
+            self.month = created.month
+
+        super().save(*args, **kwargs)
+
+
 
     def __str__(self):
         return f"{self.user.username} - {self.game.name} ({self.points} pts)"
@@ -143,10 +167,10 @@ class Winner(models.Model):
 
 class RewardHistory(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="reward_history")
-    description = models.CharField(max_length=255)  # e.g. "Correct answer bonus", "Signup bonus", etc.
+    description = models.CharField(max_length=255) 
     points_earned = models.IntegerField(default=0)
     points_spent = models.IntegerField(default=0)
-    balance_after = models.IntegerField(default=0)  # user.wallet_points after transaction
+    balance_after = models.IntegerField(default=0) 
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -170,7 +194,7 @@ class Subscription(models.Model):
     amount = models.PositiveIntegerField()
     is_active = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
 
     def __str__(self):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
@@ -191,7 +215,7 @@ class AdminUser(models.Model):
     password = models.CharField(max_length=255)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="active")
 
-    date_created = models.DateTimeField(auto_now_add=True)
+    date_created = models.DateTimeField(default=timezone.now)
 
     def set_password(self, raw_password):
         self.password = make_password(raw_password)
@@ -201,4 +225,44 @@ class AdminUser(models.Model):
 
     def __str__(self):
         return self.full_name
+    
+
+
+class ContactMessage(models.Model):
+    game = models.ForeignKey(
+        "Game",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="messages"
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="contact_messages"
+    )
+    name = models.CharField(max_length=255, blank=True)
+    email = models.EmailField(blank=True)
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    is_read = models.BooleanField(default=False)
+    source = models.CharField(max_length=50, default="contact_form")
+
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=512, null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.name or self.email or 'Anonymous'} — {self.created_at:%Y-%m-%d %H:%M}"
+
+
+
+
+
+
 

@@ -58,5 +58,13 @@ class WinnerAdmin(admin.ModelAdmin):
         call_command('reset_leaderboards')
         messages.success(request, "Leaderboard reset and winners archived.")
     run_leaderboard_reset.short_description = "Reset Leaderboard & Archive Winners"
+    
+    
+@admin.register(ContactMessage)
+class ContactMessageAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "email", "created_at", "is_read", "source")
+    list_filter = ("is_read", "created_at", "source")
+    search_fields = ("name", "email", "message")
+    readonly_fields = ("created_at", "ip_address", "user_agent")
 
 
