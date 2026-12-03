@@ -37,8 +37,19 @@ class User(AbstractUser):
     account_name = models.CharField(max_length=100, blank=True, null=True)
 
     def has_active_subscription(self):
-        sub = Subscription.objects.filter(user=self, is_active=True).first()
-        return bool(sub and sub.expires_at and sub.expires_at > timezone.now())
+        # 1. Get the latest subscription regardless of the is_active flag
+        latest_sub = Subscription.objects.filter(user=self).order_by('-created_at').first()
+        
+        if not latest_sub or not latest_sub.expires_at:
+            return False
+        
+        # 2. Check if the expiration date is in the future
+        is_valid = latest_sub.expires_at > timezone.now()
+        
+        # 3. Log the check so you can see it in PythonAnywhere server logs
+        print(f"DEBUG SUBSCRIPTION: User={self.username}, Expires={latest_sub.expires_at}, Valid={is_valid}")
+        
+        return is_valid
 
     def __str__(self):
         return self.username or self.phone
@@ -188,6 +199,7 @@ class Subscription(models.Model):
     PLAN_CHOICES = [
         ('daily', 'Daily'),
         ('weekly', 'Weekly'),
+        ('monthly', 'Monthly'),
     ]
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     plan_type = models.CharField(max_length=10, choices=PLAN_CHOICES)
@@ -195,6 +207,11 @@ class Subscription(models.Model):
     is_active = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
+    is_cancelled = models.BooleanField(default=False)
+    operation_id = models.CharField(max_length=10, blank=True, null=True)
+    bearer_id    = models.CharField(max_length=50, blank=True, null=True)
+    ren_flag     = models.CharField(max_length=1, blank=True, null=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
@@ -261,6 +278,40 @@ class ContactMessage(models.Model):
         return f"{self.name or self.email or 'Anonymous'} — {self.created_at:%Y-%m-%d %H:%M}"
 
 
+# -----------------------------
+# 11. Pending BBC Payment
+# -----------------------------
+class PendingBBCPayment(models.Model):
+    phone = models.CharField(max_length=15)
+    game = models.ForeignKey(Game, on_delete=models.CASCADE)
+    wallet_points = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        # A phone number should only have one pending record per game
+        unique_together = ('phone', 'game')
+
+    def __str__(self):
+        return f"{self.phone} - {self.game.name} - {self.wallet_points} pts pending"
+    
+
+# -----------------------------
+# 12. Unsubscription
+# -----------------------------    
+class UnsubscriptionEvent(models.Model):
+    phone = models.CharField(max_length=20)
+    game = models.ForeignKey(Game, on_delete=models.SET_NULL, null=True)
+    game_slug = models.CharField(max_length=50, blank=True)
+    operation_id = models.CharField(max_length=10, blank=True)
+    source = models.CharField(max_length=20, default='BBC')
+    unsubscribed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-unsubscribed_at']
+        unique_together = ('phone', 'game', 'unsubscribed_at')
+
+    def __str__(self):
+        return f"{self.phone} → {self.game_slug} ({self.unsubscribed_at.date()})"
 
 
 

@@ -2,9 +2,17 @@ import os, random
 import requests
 import urllib.parse
 import pandas as pd
+import hmac
+import hashlib
+import uuid
+import datetime
+import json
+from ads.models import AdsClick
+from ads.views import fire_postback
 from django.conf import settings
+from django.http import JsonResponse
 from rest_framework import viewsets, permissions, generics, status, mixins
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes, authentication_classes
 from rest_framework.response import Response
 from core.models import *
 from django.db.models import Sum, Q, F, Value, IntegerField
@@ -23,7 +31,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from django.core.mail import send_mail
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
-from rest_framework_simplejwt.tokens import RefreshToken
 
 
 
@@ -33,7 +40,87 @@ GAME_ALIASES = {
     "skillup": "SkillUp Naija",
     "goalfest": "GoalFest",
     "naijaiq": "NaijaIQ",
+    "mathsolve": "Math Solve",
 }
+
+
+# 🔄 BBC PRODUCT ID MAPPING
+BBC_PLAN_MAP = {
+    # Math Solve
+    "23410220000051582": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "daily",   "amount": 100},
+    "23410220000051583": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "weekly",  "amount": 200},
+    "23410220000051584": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "monthly", "amount": 500},
+
+    # NaijaIQ
+    "23410220000051589": {"game": "NaijaIQ",      "game_slug": "naijaiq",   "plan": "daily",   "amount": 100},
+    "23410220000051590": {"game": "NaijaIQ",      "game_slug": "naijaiq",   "plan": "weekly",  "amount": 200},
+    "23410220000051591": {"game": "NaijaIQ",      "game_slug": "naijaiq",   "plan": "monthly", "amount": 500},
+
+    # SkillUp Naija
+    "23410220000051598": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "daily",   "amount": 100},
+    "23410220000051599": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "weekly",  "amount": 200},
+    "23410220000051600": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "monthly", "amount": 500},
+
+    # GoalFest
+    "23410220000051627": {"game": "GoalFest",     "game_slug": "goalfest",  "plan": "daily",   "amount": 100},
+    "23410220000051628": {"game": "GoalFest",     "game_slug": "goalfest",  "plan": "weekly",  "amount": 200},
+    "23410220000051629": {"game": "GoalFest",     "game_slug": "goalfest",  "plan": "monthly", "amount": 500},
+}
+
+
+# Fallback access duration (hours) → actual naira amount charged
+FALLBACK_DURATION_MAP = {
+    "daily": {
+        "18": 75,
+        "12": 50,
+        "6":  30,
+    },
+    "weekly": {
+        "96": 150,  # 4 days
+        "24": 100,
+        "18": 75,
+        "12": 50,
+        "6":  30,
+    },
+    "monthly": {
+        "240": 250,  # 10 days
+        "168": 200,  # 7 days
+        "96":  150,  # 4 days
+        "24":  100,
+        "18":  75,
+        "12":  50,
+        "6":   30,
+    },
+}
+
+
+# 🔄 BBC KEYWORD MAPPING (For SMS Subscriptions)
+BBC_KEYWORD_MAP = {
+    "MSD": {"serviceId": "234102200008629", "productId": "23410220000051582", "amount": 100},
+    "MSW": {"serviceId": "234102200008629", "productId": "23410220000051583", "amount": 200},
+    "MSM": {"serviceId": "234102200008629", "productId": "23410220000051584", "amount": 500},
+    "NJD": {"serviceId": "234102200008631", "productId": "23410220000051589", "amount": 100},
+    "NJW": {"serviceId": "234102200008631", "productId": "23410220000051590", "amount": 200},
+    "NJM": {"serviceId": "234102200008631", "productId": "23410220000051591", "amount": 500},
+    "SND": {"serviceId": "234102200008635", "productId": "23410220000051598", "amount": 100},
+    "SNW": {"serviceId": "234102200008635", "productId": "23410220000051599", "amount": 200},
+    "SNM": {"serviceId": "234102200008635", "productId": "23410220000051600", "amount": 500},
+    "GFD": {"serviceId": "234102200008650", "productId": "23410220000051627", "amount": 100},
+    "GFW": {"serviceId": "234102200008650", "productId": "23410220000051628", "amount": 200},
+    "GFM": {"serviceId": "234102200008650", "productId": "23410220000051629", "amount": 500},
+}
+
+def generate_bbc_auth_hash(sp_id, password, timestamp):
+    """Generates the MD5 hash required for BBC headers"""
+    raw_string = f"{sp_id}{password}{timestamp}"
+    return hashlib.md5(raw_string.encode()).hexdigest()
+
+
+def normalize_bbc_phone(msisdn):
+    """Converts BBC's 234XXXXXXXXXX to Django's 0XXXXXXXXXX"""
+    if msisdn and msisdn.startswith("234"):
+        return "0" + msisdn[3:]
+    return msisdn
 
 
 User = get_user_model()
@@ -82,7 +169,7 @@ def signup(request):
             {'error': f'User with this email already exists for {game.name}.'},
             status=status.HTTP_400_BAD_REQUEST
         )
-
+    
     # Create the user
     try:
         user = User.objects.create(
@@ -91,20 +178,53 @@ def signup(request):
             phone=phone,
             current_game=game
         )
+        
+        # ---> PENDING PAYMENT SWEEP LOGIC <---
+        pending_record = PendingBBCPayment.objects.filter(phone=phone, game=game).first()
+        
+        if pending_record and pending_record.wallet_points > 0:
+            # 1. Transfer the points to the newly created user
+            # Note: They already get 300 by default from your model, this adds on top of it.
+            user.wallet_points += pending_record.wallet_points
+            user.save(update_fields=['wallet_points'])
+            
+            # 2. Log it so the admin knows where the points came from
+            Transaction.objects.create(
+                user=user,
+                score=pending_record.wallet_points,
+                difficulty="Claimed Pending BBC Top-up",
+                created_at=timezone.now(),
+            )
+            
+            RewardHistory.objects.create(
+                user=user,
+                description="Swept pending MTN Airtime top-up upon registration",
+                points_earned=pending_record.wallet_points,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+            
+            # 3. Delete the pending record so it can't be claimed twice
+            pending_record.delete()
+        
+        refresh = RefreshToken.for_user(user)
+        access_token = str(refresh.access_token)
+
         serializer = UserSerializer(user)
         return Response(
-            {'message': 'User created successfully.', 'user': serializer.data},
+            {
+                'message': 'User created successfully.', 
+                'user': serializer.data,
+                'access': access_token  # Send the token back to frontend
+            },
             status=status.HTTP_201_CREATED
         )
 
     except IntegrityError:
-        # Now, any IntegrityError is unexpected because we removed global constraints.
         return Response(
             {'error': 'Kindly use a different username.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
-
-
 
 
 
@@ -114,28 +234,108 @@ def signup(request):
 def login(request):
     phone = request.data.get('phone')
     game_slug = request.data.get('game')
-    game_key = game_slug.lower().strip()
-    game_name = GAME_ALIASES.get(game_key, game_slug)
-
-
+    
     if not phone or not game_slug:
         return Response({'error': 'Phone number and game are required.'},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    from core.models import Game
+    game_key = game_slug.lower().strip()
+    game_name = GAME_ALIASES.get(game_key, game_slug)
+
+    from core.models import Game, PendingBBCPayment, Transaction, RewardHistory
     try:
         game = Game.objects.get(name__iexact=game_name)
     except Game.DoesNotExist:
         return Response({'error': f"Invalid game: {game_slug}"}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
+        # 1. Try to find an existing user
         user = User.objects.get(phone=phone, current_game=game)
+        refresh = RefreshToken.for_user(user)
+        access_token = str(refresh.access_token)
+        
         serializer = UserSerializer(user)
-        return Response({'message': 'Login successful.', 'user': serializer.data},
-                        status=status.HTTP_200_OK)
+        return Response(
+            {
+                'message': 'Login successful.', 
+                'user': serializer.data,
+                'access': access_token  # 🟢 Send the token back to frontend!
+            },
+            status=status.HTTP_200_OK
+        )
+                        
     except User.DoesNotExist:
-        return Response({'error': f'No user found for {game.name} with that phone number.'},
-                        status=status.HTTP_404_NOT_FOUND)
+        # 2. User doesn't exist, check if they have a trapped record in PendingBBCPayment
+        pending_record = PendingBBCPayment.objects.filter(phone=phone, game=game).first()
+        
+        if pending_record:
+            # 3. Create the user on the fly so they can log in seamlessly
+            unique_username = f"{phone}_{game_slug.lower().replace(' ', '')}"
+            
+            try:
+                with transaction.atomic():
+                    user = User.objects.create(
+                        username=unique_username,
+                        phone=phone,
+                        email=f"{phone}@{game_slug.lower()}.vasnet.ng",  # Fallback valid email string
+                        current_game=game,
+                        wallet_points=300  # Baseline signup bonus
+                    )
+                    
+                    # Log the default signup bonus
+                    Transaction.objects.create(
+                        user=user,
+                        score=300,
+                        difficulty="Automated Link Signup Bonus",
+                        created_at=timezone.now(),
+                    )
+                    
+                    # 4. Transfer the pending subscription points into their new wallet
+                    points_to_transfer = pending_record.wallet_points
+                    user.wallet_points += points_to_transfer
+                    user.save(update_fields=['wallet_points'])
+                    
+                    # Log the transferred subscription points
+                    Transaction.objects.create(
+                        user=user,
+                        score=points_to_transfer,
+                        difficulty="Claimed Trapped Pending BBC Top-up",
+                        created_at=timezone.now(),
+                    )
+                    
+                    RewardHistory.objects.create(
+                        user=user,
+                        description="Swept trapped MTN payment upon clicking SMS link",
+                        points_earned=points_to_transfer,
+                        points_spent=0,
+                        balance_after=user.wallet_points,
+                    )
+                    
+                    # 5. Clear the pending record so it can't be processed again
+                    pending_record.delete()
+                
+                # 6. Log them in directly with their brand new account
+                refresh = RefreshToken.for_user(user)
+                access_token = str(refresh.access_token)
+                
+                serializer = UserSerializer(user)
+                return Response({
+                    'message': 'Account provisioned and pending subscription credited successfully.', 
+                    'user': serializer.data,
+                    'access': access_token 
+                }, status=status.HTTP_201_CREATED)
+                
+            except IntegrityError:
+                return Response(
+                    {'error': 'Username collision occurred during auto-creation. Please try again.'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+        
+        # FIX: Instead of throwing a 404, return a clean 200 false state so the frontend subscription gate can take over
+        return Response({
+            'is_active': False, 
+            'error': f'No active subscription or user account found for {game.name}.'
+        }, status=status.HTTP_200_OK)
 
 
 
@@ -531,7 +731,7 @@ class UserViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-    # 🧩 Helper — logs all reward activities
+    # Helper — logs all reward activities
     def log_reward(self, user, description, points_earned=0, points_spent=0):
         RewardHistory.objects.create(
             user=user,
@@ -541,7 +741,7 @@ class UserViewSet(viewsets.ModelViewSet):
             balance_after=user.wallet_points,
         )
 
-    # 🪙 On registration, auto-credit 300 coins
+    # On registration, auto-credit 300 coins
     def perform_create(self, serializer):
         user = serializer.save()
         user.wallet_points = 300
@@ -558,7 +758,7 @@ class UserViewSet(viewsets.ModelViewSet):
 
         self.log_reward(user, "Signup Bonus", points_earned=300)
 
-    # 💰 View wallet balance
+    # View wallet balance
     @action(detail=True, methods=['get'])
     def wallet(self, request, pk=None):
         user = self.get_object()
@@ -567,7 +767,7 @@ class UserViewSet(viewsets.ModelViewSet):
             "total_points": user.total_points,
         })
 
-    # 💵 Add funds (₦ → Coins conversion)
+    # Add funds (₦ → Coins conversion)
     @action(detail=True, methods=['post'])
     def topup(self, request, pk=None):
         """
@@ -615,7 +815,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         user = self.get_object()
 
-        # 1️⃣ Enforce subscription validity before playing
+        # Enforce subscription validity before playing
         if not user.has_active_subscription():
             return Response(
                 {"error": "You do not have an active subscription"},
@@ -670,7 +870,7 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         user = self.get_object()
 
-        # 1️⃣ Subscription enforcement
+        # Subscription enforcement
         if not user.has_active_subscription():
             return Response(
                 {"error": "You do not have an active subscription"},
@@ -697,7 +897,7 @@ class UserViewSet(viewsets.ModelViewSet):
         if not game_obj:
             return Response({"error": f"Invalid game '{game_name}'"}, status=400)
 
-        # 3️⃣ STRONG Idempotency (primary protection)
+        # STRONG Idempotency (primary protection)
         if Transaction.objects.filter(
             user=user,
             metadata__client_ref=client_ref
@@ -712,14 +912,14 @@ class UserViewSet(viewsets.ModelViewSet):
             with transaction.atomic():
 
                 # ------------------------------------
-                # 🟩 A) Update Total Points
+                # A) Update Total Points
                 # ------------------------------------
                 user.refresh_from_db()  # Ensure latest value
                 user.total_points = (user.total_points or 0) + points_gained
                 user.save(update_fields=["total_points"])
 
                 # ------------------------------------
-                # 🟦 B) Weekly & Monthly Leaderboard
+                # B) Weekly & Monthly Leaderboard
                 # ------------------------------------
                 now = timezone.now()
                 current_week = now.isocalendar()[1]
@@ -820,6 +1020,9 @@ class UserViewSet(viewsets.ModelViewSet):
         user.save()
 
         return Response({"message": "Bank details saved successfully!"})
+    
+    
+    
 
 
 
@@ -963,64 +1166,6 @@ class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
             )
 
         return User.objects.none()
-
-
-
-# class LeaderboardViewSet(viewsets.ReadOnlyModelViewSet):
-#     """
-#     Leaderboard dynamically based on Leaderboard model.
-#     Supports ?game= and ?period=weekly/monthly filters.
-#     """
-#     serializer_class = UserSerializer
-
-#     def get_queryset(self):
-#         game_name = self.request.query_params.get("game")
-#         period = self.request.query_params.get("period")
-
-#         now = timezone.now()
-#         current_week = now.isocalendar()[1]
-#         current_month = now.month
-
-#         # Base queryset: only users for that game
-#         qs = User.objects.filter(is_active=True)
-
-#         if game_name:
-#             qs = qs.filter(current_game__name__iexact=game_name)
-
-#         # -------------------------------
-#         # ALL-TIME LEADERBOARD
-#         # -------------------------------
-#         if not period or period == "all":
-#             return qs.order_by("-computed_total_points")[:10]
-
-#         # -------------------------------
-#         # WEEKLY LEADERBOARD
-#         # -------------------------------
-#         elif period == "weekly":
-#             return (
-#                 qs.annotate(
-#                     weekly_points=Sum(
-#                         "leaderboard__points",
-#                         filter=Q(leaderboard__week=current_week, leaderboard__game__name__iexact=game_name)
-#                     )
-#                 )
-#                 .order_by("-weekly_points")
-#             )[:10]
-
-#         # -------------------------------
-#         # MONTHLY LEADERBOARD
-#         # -------------------------------
-#         elif period == "monthly":
-#             return (
-#                 qs.annotate(
-#                     monthly_points=Sum(
-#                         "leaderboard__points",
-#                         filter=Q(leaderboard__month=current_month, leaderboard__game__name__iexact=game_name)
-#                     )
-#                 )
-#                 .order_by("-monthly_points")
-#             )[:10]
-
 
 
 
@@ -1215,8 +1360,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
             return Response({"message": "No active subscription found"}, status=200)
 
         subscription.is_active = False
+        subscription.is_cancelled = True
         subscription.expires_at = timezone.now()
-        subscription.save()
+        subscription.save(update_fields=['is_active', 'is_cancelled', 'expires_at'])
 
         return Response({"message": "Subscription cancelled successfully"}, status=200)
 
@@ -1278,12 +1424,10 @@ class SubscriptionViewSet(viewsets.ViewSet):
             # ----------------------------------------
             game_obj = None
 
-            # 1) metadata.game_id — not used but support it anyway
             game_id = metadata.get("game_id")
             if game_id:
                 game_obj = Game.objects.filter(id=game_id).first()
 
-            # 2) metadata.game (string)
             if not game_obj:
                 raw_game = metadata.get("game")
                 if raw_game:
@@ -1293,7 +1437,6 @@ class SubscriptionViewSet(viewsets.ViewSet):
                         or Game.objects.filter(name__icontains=norm).first()
                     )
 
-            # 3) fallback: user's current game
             if not game_obj:
                 user_game_id = (
                     User.objects.filter(id=user_id)
@@ -1312,39 +1455,54 @@ class SubscriptionViewSet(viewsets.ViewSet):
             frontend = settings.FRONTEND_URLS.get(normalized)
 
             if not frontend:
-                frontend = game_obj.domain  # fallback to domain
+                frontend = game_obj.domain
 
             if not frontend:
-                frontend = "https://goalfest.ng"  # last fallback
+                frontend = "https://goalfest.ng"
 
             # ----------------------------------------
-            # USER + SUBSCRIPTION LOGIC
+            # USER LOOKUP
             # ----------------------------------------
             user = User.objects.filter(id=user_id).first()
             if not user:
                 return redirect(f"{frontend}/subscription/verify-success?status=failed")
 
+            # ----------------------------------------
+            # CANCELLATION CHECK
+            # User is actively paying via Paystack = intentional resubscription
+            # Reset cancelled flag if they previously cancelled
+            # ----------------------------------------
+            last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
+            if last_sub and last_sub.is_cancelled:
+                print(f"PAYSTACK: {user.phone} resubscribing after cancellation — resetting cancelled flag")
+
+            # ----------------------------------------
+            # SUBSCRIPTION LOGIC
+            # ----------------------------------------
             rp_added = int(amount_naira * 10)
 
             Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
 
             now = timezone.now()
-            expires_at = now + (timedelta(hours=24) if plan == "daily" else timedelta(days=7))
+            if plan == "daily":
+                expires_at = now + timedelta(hours=24)
+            elif plan == "weekly":
+                expires_at = now + timedelta(days=7)
+            else:
+                expires_at = now + timedelta(days=30)
 
             sub = Subscription.objects.create(
                 user=user,
                 plan_type=plan,
                 amount=int(amount_naira),
                 is_active=True,
-                # created_at=now,   # optional — you can remove since auto_now_add=True
+                is_cancelled=False,  # ← always False on fresh Paystack payment
                 expires_at=expires_at
             )
-            print("🟢 Created subscription:", sub.id, sub.is_active, sub.created_at, sub.expires_at)
-
+            print(f"PAYSTACK SUB CREATED: id={sub.id}, active={sub.is_active}, expires={sub.expires_at}")
 
             user.wallet_points += rp_added
             user.save(update_fields=["wallet_points"])
-
 
             Transaction.objects.create(
                 user=user,
@@ -1361,23 +1519,6 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 balance_after=user.wallet_points,
             )
 
-            # Leaderboard update
-            from core.models import Leaderboard
-            current_week = now.isocalendar()[1]
-            current_month = now.month
-
-            lb, created = Leaderboard.objects.get_or_create(
-                user=user,
-                game=user.current_game,
-                week=current_week,
-                month=current_month,
-                defaults={"points": rp_added},
-            )
-
-            if not created:
-                lb.points += rp_added
-                lb.save()
-
             # ----------------------------------------
             # SUCCESS REDIRECT
             # ----------------------------------------
@@ -1385,16 +1526,2129 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 f"{frontend}/subscription/verify-success"
                 f"?status=success&amount={amount_naira}&rp={rp_added}&plan={plan}"
             )
-
             return redirect(success_url)
 
         except Exception as e:
-            print("🔥 Verify payment error:", e)
+            print(f"PAYSTACK VERIFY ERROR: {e}")
+            import traceback
+            traceback.print_exc()
             return redirect("https://goalfest.ng/subscription/verify-success?status=failed")
+            
+        
+        
+@csrf_exempt
+@permission_classes([AllowAny])
+@authentication_classes([])
+@api_view(["POST"])
+def paystack_webhook(request):
+    payload = request.body
+    signature = request.headers.get("X-Paystack-Signature")
+
+    secret = settings.PAYSTACK_SECRET_KEY.encode()
+    computed = hmac.new(secret, payload, hashlib.sha512).hexdigest()
+
+    if computed != signature:
+        return Response(status=400)
+
+    event = json.loads(payload)
+
+    if event["event"] == "charge.success":
+        data = event["data"]
+        reference = data["reference"]
+        amount = data["amount"] / 100
+        # ✅ handle successful payment
+
+    return Response(status=200)
+
+
+@csrf_exempt
+def bbc_datasync_webhook(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        payload = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+    # 1. Verify successful charge
+    if payload.get("resultCode") != "0" or payload.get("result") != "Success":
+        print(f"BBC NON-SUCCESS: resultCode={payload.get('resultCode')}, result={payload.get('result')}, operationId={payload.get('operationId')}, phone={payload.get('callingParty')}")
+        return JsonResponse({"status": "ignored", "reason": "Charge not successful"}, status=200)
+
+    # 2. Extract Data
+    bbc_phone = payload.get("callingParty")
+    raw_plan_id = payload.get("appliedPlan", "")
+
+    if not bbc_phone or not raw_plan_id:
+        return JsonResponse({"error": "Missing required parameters"}, status=400)
+    
+    
+    # ── Unsubscription operationIds ──
+    UNSUBSCRIBE_OPERATION_IDS = {
+        'ACI', 'SCI', 'GCI', 'ACE', 'SCE', 'GCE', 'BCE', 
+        'PCI', 'PCE', 'RD', 'YD', 'GD', 'PD', 'SAC', 'BCI'
+    }
+
+    operation_id = payload.get('operationId', '')
+
+    if operation_id in UNSUBSCRIBE_OPERATION_IDS:
+        normalized_phone = normalize_bbc_phone(payload.get('callingParty', ''))
+        print(f"BBC UNSUBSCRIPTION: phone={normalized_phone}, operationId={operation_id}, plan={raw_plan_id}")
+
+        # Resolve plan info here since plan_data not yet defined
+        base_id = raw_plan_id.split('_')[0]
+        unsub_plan_info = BBC_PLAN_MAP.get(base_id)
+
+        if unsub_plan_info:
+            unsub_game_name = unsub_plan_info["game"]
+            unsub_game_slug = unsub_plan_info["game_slug"]
+            game_obj = Game.objects.filter(name__iexact=unsub_game_name).first()
+
+            if game_obj:
+                user = User.objects.filter(
+                    phone=normalized_phone,
+                    current_game=game_obj
+                ).first()
+
+                if user:
+                    Subscription.objects.filter(
+                        user=user, is_active=True
+                    ).update(is_cancelled=True, is_active=False)
+
+                    from ads.models import AdsClick
+                    AdsClick.objects.filter(
+                        phone_number=normalized_phone,
+                        game=unsub_game_slug
+                    ).update(unsubscribed=True, date_unsubscribed=timezone.now())
+
+                    print(f"BBC UNSUBSCRIPTION PROCESSED: {normalized_phone} → {unsub_game_name}")
+                    
+                    # Record unsubscription event
+                    from core.models import UnsubscriptionEvent
+                    UnsubscriptionEvent.objects.get_or_create(
+                        phone=normalized_phone,
+                        game=game_obj,
+                        unsubscribed_at__date=timezone.now().date(),
+                        defaults={
+                            'game_slug': unsub_game_slug,
+                            'operation_id': operation_id,
+                            'source': 'BBC',
+                            'unsubscribed_at': timezone.now(),
+                        }
+                    )
+                    
+                else:
+                    print(f"BBC UNSUBSCRIPTION: User not found for {normalized_phone} ({unsub_game_name})")
+            else:
+                print(f"BBC UNSUBSCRIPTION: Game not found for {base_id}")
+        else:
+            print(f"BBC UNSUBSCRIPTION: Unknown plan {raw_plan_id}")
+
+        return JsonResponse({"status": "unsubscription_processed"}, status=200)
+    
+
+    # 3. Parse plan_id — handle fallback charge suffixes
+    # Normal:   23410220000051598
+    # Fallback: 23410220000051598_R_F_6_H (R/F=Renewal/First, P=Partial, 6=hours, H=Hours)
+    base_plan_id = raw_plan_id
+    fallback_hours = None
+    is_fallback = False
+
+    if '_' in raw_plan_id:
+        parts = raw_plan_id.split('_')
+        base_plan_id = parts[0]
+        is_fallback = True
+        # Extract the hours value — numeric part before 'H'
+        for part in parts[1:]:
+            if part.isdigit():
+                fallback_hours = part
+                break
+
+    plan_data = BBC_PLAN_MAP.get(base_plan_id)
+    print(f"BBC FULL PAYLOAD: {payload}")
+    print(f"BBC WEBHOOK: phone={bbc_phone}, plan_id={raw_plan_id}, base={base_plan_id}, fallback_hours={fallback_hours}, plan_data={plan_data}")
+
+    if not plan_data:
+        return JsonResponse({"error": "Unknown appliedPlan ID"}, status=400)
+
+    game_name = plan_data["game"]
+    game_slug = plan_data["game_slug"]
+    plan_type = plan_data["plan"]
+
+    # ── Determine actual charged amount ──
+    # NOTE: MTN applies a free first-day trial for NaijaIQ and MathSolve.
+    # operationId == 'SN' ("Subscriber New Activation") is the trial/signup
+    # event — no money has moved yet. Every other operationId in the
+    # renewal/modification category (YR, PN, GR, RR, etc.) only occurs to a
+    # subscriber who is already past that first activation, i.e. a real
+    # charge has happened. This does NOT apply to games without the trial
+    # policy — only naijaiq/mathsolve get the free-trial treatment.
+    FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
+    is_free_trial_event = (operation_id == "SN") and (game_slug in FREE_TRIAL_GAMES)
+
+    if is_free_trial_event:
+        amount_naira = 0
+        print(f"BBC FREE TRIAL: {bbc_phone} → {game_slug} Day-1 signup (SN), recording ₦0")
+    else:
+        # Read chargeAmount directly from BBC payload — most accurate source
+        # Falls back to plan map + fallback suffix detection if not present
+        charge_amount_raw = payload.get("chargeAmount")
+        if charge_amount_raw:
+            try:
+                amount_naira = int(float(charge_amount_raw))
+                if is_fallback:
+                    print(f"BBC FALLBACK: {fallback_hours}hrs → ₦{amount_naira} (plan={plan_type}, from chargeAmount)")
+            except (ValueError, TypeError):
+                amount_naira = plan_data["amount"]
+        elif is_fallback and fallback_hours:
+            plan_fallback_map = FALLBACK_DURATION_MAP.get(plan_type, {})
+            amount_naira = plan_fallback_map.get(fallback_hours, plan_data["amount"])
+            print(f"BBC FALLBACK: {fallback_hours}hrs → ₦{amount_naira} (plan={plan_type})")
+        else:
+            amount_naira = plan_data["amount"]
+
+    rp_added = int(amount_naira * 10)
+
+    # 4. Normalize phone and find game
+    normalized_phone = normalize_bbc_phone(bbc_phone)
+    game_obj = Game.objects.filter(name__iexact=game_name).first()
+
+    # 5. IDEMPOTENCY CHECK
+    sequence_no = str(payload.get("sequenceNo", ""))
+
+    # Check by sequenceNo first — catches delayed/duplicate webhooks regardless of user state
+    if sequence_no and Transaction.objects.filter(
+        metadata__bbc_sequence_no=sequence_no
+    ).exists():
+        print(f"BBC DUPLICATE IGNORED: sequenceNo={sequence_no} already processed")
+        return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+    # Also check if user already has an active non-expired subscription
+    existing_active = Subscription.objects.filter(
+        user__phone=normalized_phone,
+        user__current_game=game_obj,
+        is_active=True,
+        expires_at__gt=timezone.now()
+    ).first()
+    if existing_active:
+        print(f"BBC DUPLICATE IGNORED: {normalized_phone} already has an active {plan_type} sub for {game_name} expiring at {existing_active.expires_at}")
+        return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+    # 6. Find or create user
+    user = User.objects.filter(phone=normalized_phone, current_game=game_obj).first()
+
+    if not user:
+        unique_username = f"{normalized_phone}_{game_name.lower().replace(' ', '')}"
+        user = User.objects.create(
+            username=unique_username,
+            phone=normalized_phone,
+            email=f"{normalized_phone}@mtn.ng",
+            current_game=game_obj,
+            wallet_points=300
+        )
+        Transaction.objects.create(
+            user=user,
+            score=300,
+            difficulty="Automated MTN Signup Bonus",
+            created_at=timezone.now(),
+        )
+
+    # 7. ✅ CANCELLATION CHECK — don't resurrect a cancelled subscription
+    # Check if user cancelled AFTER their last subscription was created
+    last_sub = Subscription.objects.filter(
+        user=user
+    ).order_by('-created_at').first()
+
+    if last_sub and last_sub.is_cancelled:
+        print(f"BBC WEBHOOK IGNORED: {normalized_phone} has cancelled their subscription for {game_name}. Skipping renewal.")
+        return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
+
+    # 8. Deactivate old subscriptions and create new one
+    Subscription.objects.filter(
+        user=user, is_active=True
+    ).update(
+        is_cancelled=True,
+        is_active=False,
+        cancelled_at=timezone.now()
+    )
+
+    now = timezone.now()
+    validity_days = int(payload.get("validityDays", 1))
+    validity_type = payload.get("validityType", "DD")
+
+    if validity_type == "HH":
+        expires_at = now + timedelta(hours=validity_days)
+    else:
+        expires_at = now + (
+            timedelta(days=1)  if plan_type == "daily" else
+            timedelta(days=7)  if plan_type == "weekly" else
+            timedelta(days=30)
+        )
+
+    Subscription.objects.create(
+        user=user,
+        plan_type=plan_type,
+        amount=amount_naira,
+        is_active=True,
+        is_cancelled=False,
+        expires_at=expires_at,
+        operation_id=operation_id,
+        bearer_id=payload.get("bearerId", ""),
+        ren_flag=payload.get("renFlag", "")
+    )
+
+    # 9. Credit wallet
+    user.wallet_points += rp_added
+    user.save(update_fields=["wallet_points"])
+
+    Transaction.objects.create(
+        user=user,
+        score=rp_added,
+        difficulty=f"BBC Airtime Top-up ({plan_type.title()})",
+        created_at=timezone.now(),
+        metadata={"bbc_sequence_no": sequence_no}
+    )
+
+    RewardHistory.objects.create(
+        user=user,
+        description=f"MTN Airtime top-up ({plan_type.title()} plan - ₦{amount_naira})",
+        points_earned=rp_added,
+        points_spent=0,
+        balance_after=user.wallet_points,
+    )
+    
+    
+    # ── Fire postback for BBC renewals if user came from a tracked click ──
+    try:
+        from ads.models import AdsClick
+        from ads.views import fire_postback
+
+        # Match by phone + game (same user, same game)
+        ads_click = AdsClick.objects.filter(
+            phone_number__in=[normalized_phone, bbc_phone],
+            game=plan_data['game_slug'],
+        ).order_by('-date_created').first()
+
+        if ads_click:
+            if not ads_click.converted:
+                # First time conversion via BBC
+                ads_click.converted          = True
+                ads_click.converted_at       = timezone.now()
+                ads_click.phone_number       = normalized_phone
+                ads_click.amount_played      = amount_naira
+                ads_click.amount_paid        = amount_naira
+                ads_click.number_of_renewals = 0
+                ads_click.is_new_user        = True
+                ads_click.game_type          = f"{plan_data['game_slug'].upper()} {plan_type.upper()} AUTO"
+                ads_click.last_updated       = timezone.now()
+                ads_click.save(update_fields=[
+                    'converted', 'converted_at', 'phone_number',
+                    'amount_played', 'amount_paid', 'number_of_renewals',
+                    'is_new_user', 'game_type', 'last_updated'
+                ])
+                fire_postback(ads_click)
+                print(f"BBC POSTBACK FIRED: click_id={ads_click.click_id}, new user")
+            else:
+                    # Renewal — update existing record, don't fire postback
+                    ads_click.number_of_renewals += 1
+                    ads_click.amount_paid += amount_naira  # running total of actual charges
+                    # ads_click.amount_played = amount_naira  # latest charged amount
+                    ads_click.is_new_user = False
+                    ads_click.last_updated = timezone.now()
+                    ads_click.save(update_fields=[
+                        'number_of_renewals', 'amount_paid', 'amount_played',
+                        'is_new_user', 'last_updated'
+                    ])
+                    print(f"BBC RENEWAL RECORDED: click_id={ads_click.click_id}, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+        else:
+            print(f"BBC POSTBACK: No tracked click found for {normalized_phone} ({plan_data['game_slug']}/{plan_type})")
+
+    except Exception as e:
+        print(f"BBC POSTBACK ERROR: {str(e)}")
+        import traceback
+        traceback.print_exc()
+
+    sub_type = "NEW" if operation_id == "SN" else "RENEWAL"
+    bearer = payload.get("bearerId", "")
+    print(f"BBC SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, operationId={operation_id} ({sub_type}), bearer={bearer}")
+    return JsonResponse({"status": "success"}, status=200)
+
+
+@csrf_exempt
+def bbc_mo_sms_webhook(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        payload = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+    bbc_phone = payload.get("senderAddress", payload.get("callingParty", ""))
+    message = payload.get("message", payload.get("keyword", "")).strip().upper()
+    
+    normalized_phone = normalize_bbc_phone(bbc_phone)
+
+    # FLOW 1: UNSUBSCRIPTION (STOP)
+    if message == "STOP":
+        users = User.objects.filter(phone=normalized_phone)
+        for user in users:
+            Subscription.objects.filter(
+                user=user, is_active=True
+            ).update(is_active=False, is_cancelled=True)  # ← add is_cancelled=True
+        print(f"USSD CANCELLATION: {normalized_phone} cancelled via *305#")
+        return JsonResponse({"status": "unsubscribed"}, status=200)
+
+    # FLOW 2: SUBSCRIPTION KEYWORDS
+    elif message in BBC_KEYWORD_MAP:
+        plan_details = BBC_KEYWORD_MAP[message]
+        
+        sp_id = "vasnet_sub"
+        raw_password = "O1fer88i1hEJ"
+        timestamp = datetime.utcnow().strftime('%Y%m%d%H%M%S')
+        sp_password = generate_bbc_auth_hash(sp_id, raw_password, timestamp)
+
+        headers = {
+            "Content-Type": "application/json",
+            "spId": sp_id,
+            "spPassword": sp_password,
+            "timeStamp": timestamp
+        }
+
+        subscription_payload = {
+            "msisdn": bbc_phone,
+            "serviceId": plan_details["serviceId"],
+            "productId": plan_details["productId"],
+            "amount": plan_details["amount"],
+            "channelId": 2, 
+            "transactionId": f"VASNET_{uuid.uuid4().hex[:16]}"
+        }
+
+        try:
+            response = requests.post(
+                "https://agt.broadbased.net/downstream/app/json/vas/initiateSubscription",
+                json=subscription_payload,
+                headers=headers,
+                timeout=15  # slightly longer
+            )
+            
+            if response.status_code == 200:
+                return JsonResponse({"status": "subscription initiated"}, status=200)
+            else:
+                print(f"BBC Initiation Failed: {response.text}")
+                return JsonResponse({"status": "failed to initiate", "detail": response.text}, status=200)
+                
+        except requests.exceptions.Timeout:
+            print(f"BBC API Timeout: agt.broadbased.net took too long to respond")
+            return JsonResponse({"status": "timeout", "detail": "BBC server did not respond in time"}, status=200)
+
+        except requests.exceptions.RequestException as e:
+            print(f"BBC API Request Error: {e}")
+            return JsonResponse({"error": "Network error calling BBC"}, status=200)
+
+    # FLOW 3: WRONG KEYWORD FALLBACK HANDLER
+    else:
+        print(f"Handling wrong keyword: '{message}' from MSISDN: {bbc_phone}")
+        
+        sp_id = "vasnet_sms"
+        raw_password = "O1fer88i1hEJ"
+        timestamp = datetime.utcnow().strftime('%Y%m%d%H%M%S')
+        sp_password = generate_bbc_auth_hash(sp_id, raw_password, timestamp)
+
+        # 1. Get a valid serviceCode. 
+        first_keyword = next(iter(BBC_KEYWORD_MAP))
+        service_code = BBC_KEYWORD_MAP[first_keyword]["serviceId"]
+
+        # 2. MATCH THE DOCUMENTATION STRUCTURE EXACTLY
+        sms_payload = {
+            "network": "MTN",
+            "msisdn": bbc_phone,
+            "serviceCode": "13999",
+            "message": "Invalid keyword. For MathSolve: Send MSD/MSW/MSM to 13999, For NaijaIQ: Send NJD/NJW/NJM to 13999, For SkillUp Naija: Send SND/SNW/SNM to 13999, for GoalFest: Send GFD/GFW/GFM to 13999.",
+            "keyword": message,
+            "messageId": f"VASNET_ERR_{uuid.uuid4().hex[:16]}",
+        }
+        
+        # 3. Headers stay as is (BBC needs these for Auth)
+        headers = {
+            "Content-Type": "application/json",
+            "spId": sp_id,
+            "spPassword": sp_password,
+            "timeStamp": timestamp
+        }
+
+        try:
+            sms_response = requests.post(
+                "https://agt.broadbased.net/downstream/app/json/sms/sendSmsRequest",
+                json=sms_payload,
+                headers=headers,
+                timeout=10
+            )
+            print(f"BBC Response: {sms_response.status_code} | {sms_response.text}") 
+        except requests.exceptions.RequestException as e:
+            print(f"Failed to transmit: {e}")
+
+        return JsonResponse({"status": "wrong keyword handled"}, status=200)
 
 
 
+# ==========================================
+# EVINA WEB BILLING INTEGRATION
+# ==========================================
 
+@csrf_exempt
+def evina_datasync_webhook(request):
+    """
+    Catches the background payment confirmation from Evina.
+    Only processes payloads where activation == '1' (successful charge).
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        payload = json.loads(request.body)
+        print(f"EVINA DATASYNC PAYLOAD: {payload}")
+        print(f"EVINA DATASYNC HEADERS: method={request.method}, {dict(request.headers)}")
+        
+        msisdn      = payload.get('msisdn', '')
+        activation  = str(payload.get('activation', '0'))
+        description = payload.get('description', '')
+        product_id  = str(payload.get('productID', ''))
+        trx_id      = payload.get('trxId', '')
+
+        # Look up trfsrc from AdsClick record
+        from ads.models import AdsClick as AdsClickModel
+        ads_click_record = AdsClickModel.objects.filter(evina_trx_id=trx_id).first()
+        trfsrc_used = ads_click_record.source if ads_click_record else 'vasnet'
+
+        if activation != '1':
+            print(f"EVINA IGNORED: activation={activation}, description={description}, trxId={trx_id}, trfsrc={trfsrc_used}")
+            return JsonResponse({"status": "ignored", "reason": description}, status=200)
+
+        # Resolve game and plan from productID
+        plan_info = BBC_PLAN_MAP.get(product_id)
+        if not plan_info:
+            print(f"EVINA: Unknown productID: {product_id}")
+            return JsonResponse({"status": "unknown_product"}, status=200)
+
+        game_name    = plan_info["game"]
+        game_slug_db = plan_info["game_slug"]
+        plan_type    = plan_info["plan"]
+
+        # Normalize phone
+        normalized_phone = normalize_bbc_phone(msisdn)
+        game_obj = Game.objects.filter(name__iexact=game_name).first()
+
+        if not game_obj:
+            print(f"EVINA: Game not found in DB: {game_name}")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # Idempotency check by trxId
+        if Transaction.objects.filter(metadata__evina_trx_id=trx_id).exists():
+            print(f"EVINA DUPLICATE IGNORED: trxId={trx_id}")
+            return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+        # Find or create user
+        unique_username = f"{normalized_phone}_{game_slug_db}"
+        user, created = User.objects.get_or_create(
+            phone=normalized_phone,
+            current_game=game_obj,
+            defaults={
+                'username': unique_username,
+                'email': f"{normalized_phone}@{game_slug_db}.ng",
+                'wallet_points': 300,
+            }
+        )
+
+        # ── Free-trial detection ──
+        # Same proxy used in the mFilterIt handlers: Evina's payload has no field
+        # distinguishing trial vs real charge either, so "does this user already
+        # have ANY Subscription for this game" identifies their very first-ever
+        # subscribe event — what MTN's free trial applies to for naijaiq/mathsolve.
+        FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
+        is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
+        is_free_trial_event = is_first_ever_for_game and (game_slug_db in FREE_TRIAL_GAMES)
+
+        if is_free_trial_event:
+            amount_naira = 0
+            print(f"EVINA FREE TRIAL: {normalized_phone} → {game_slug_db} Day-1 signup, recording ₦0")
+        else:
+            amount_naira = plan_info["amount"]
+
+        rp_added = amount_naira * 10
+        now = timezone.now()
+
+        if created:
+            Transaction.objects.create(
+                user=user,
+                score=300,
+                difficulty="Evina MTN Signup Bonus",
+                created_at=now,
+            )
+            RewardHistory.objects.create(
+                user=user,
+                description="Welcome bonus on Evina registration",
+                points_earned=300,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+
+        # ── BBC duplicate check ──
+        # BBC and Evina both fire for the same subscription — prevent double
+        # crediting. Widened to a 48h window (not same-calendar-day) since BBC's
+        # confirmation can land on either side of a midnight boundary.
+        already_bbc = Transaction.objects.filter(
+            user=user,
+            difficulty__icontains="BBC Airtime Top-up",
+            created_at__gte=now - timedelta(hours=48),
+        ).exists()
+
+        billing_recorded = False
+
+        if already_bbc:
+            print(f"EVINA SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug_db}")
+            # Still record a zero-value channel marker so gateway/channel
+            # breakdown charts correctly attribute this conversion to Evina
+            # (the gateway the user actually checked out through), without
+            # duplicating wallet points or the Subscription/revenue row —
+            # BBC already owns those for this conversion.
+            Transaction.objects.create(
+                user=user,
+                score=0,
+                difficulty=f"Evina MTN Top-up ({plan_type.title()})",
+                created_at=now,
+                metadata={"evina_trx_id": trx_id, "deferred_to_bbc": True},
+            )
+        else:
+            # ── Cancellation check ──
+            last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
+            if last_sub and last_sub.is_cancelled:
+                print(f"EVINA WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
+                return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
+
+            # Deactivate old subscriptions and create new one
+            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+
+            expires_at = now + (
+                timedelta(hours=24) if plan_type == "daily" else
+                timedelta(days=7)   if plan_type == "weekly" else
+                timedelta(days=30)
+            )
+
+            Subscription.objects.create(
+                user=user,
+                plan_type=plan_type,
+                amount=amount_naira,
+                is_active=True,
+                is_cancelled=False,
+                expires_at=expires_at,
+            )
+
+            # Credit wallet
+            user.wallet_points += rp_added
+            user.save(update_fields=["wallet_points"])
+
+            Transaction.objects.create(
+                user=user,
+                score=rp_added,
+                difficulty=f"Evina MTN Top-up ({plan_type.title()})",
+                created_at=now,
+                metadata={"evina_trx_id": trx_id},
+            )
+
+            RewardHistory.objects.create(
+                user=user,
+                description=f"Evina MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                points_earned=rp_added,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+
+            billing_recorded = True
+
+        # ── Fire postback if this conversion came from a tracked click ──
+        # Runs regardless of billing_recorded — publishers get credited whether
+        # it's a free trial, a real charge, or a charge BBC already recorded.
+        # amount_naira is the correctly-determined real figure (0 for trial), so
+        # ads-table revenue stays accurate either way.
+        try:
+            # Match by phone + game (one record per user per game)
+            ads_click = AdsClick.objects.filter(
+                phone_number__in=[normalized_phone, msisdn],
+                game=game_slug_db,
+            ).order_by('-date_created').first()
+
+            # Fallback: match by evina_trx_id (first conversion, phone not yet known)
+            if not ads_click:
+                ads_click = AdsClick.objects.filter(
+                    evina_trx_id=trx_id,
+                ).first()
+
+            # Second fallback: match by game/plan where phone is empty
+            if not ads_click:
+                ads_click = AdsClick.objects.filter(
+                    phone_number__isnull=True,
+                    converted=False,
+                    game=game_slug_db,
+                    plan=plan_type,
+                ).order_by('-date_created').first()
+
+            if ads_click:
+                now = timezone.now()
+
+                if not ads_click.converted:
+                    # First time conversion — new user
+                    ads_click.converted          = True
+                    ads_click.converted_at       = now
+                    ads_click.phone_number       = normalized_phone
+                    ads_click.amount_played      = amount_naira
+                    ads_click.amount_paid        = amount_naira
+                    ads_click.number_of_renewals = 0
+                    ads_click.is_new_user        = True
+                    ads_click.game_type          = f"{game_slug_db.upper()} {plan_type.upper()} AUTO"
+                    ads_click.last_updated       = now
+                    ads_click.save(update_fields=[
+                        'converted', 'converted_at', 'phone_number',
+                        'amount_played', 'amount_paid', 'number_of_renewals',
+                        'is_new_user', 'game_type', 'last_updated'
+                    ])
+                    fire_postback(ads_click)
+                    print(f"EVINA POSTBACK FIRED: click_id={ads_click.click_id}, game={game_slug_db}, new user, renewals={ads_click.number_of_renewals}, amount_paid={ads_click.amount_paid}")
+                else:
+                    # Existing user — update renewals but don't fire postback
+                    ads_click.number_of_renewals += 1
+                    ads_click.amount_paid += amount_naira  # running total of actual charges
+                    # ads_click.amount_played = amount_naira  # latest charged amount
+                    ads_click.is_new_user = False
+                    ads_click.last_updated = timezone.now()
+                    ads_click.save(update_fields=[
+                        'number_of_renewals', 'amount_paid', 'amount_played',
+                        'is_new_user', 'last_updated'
+                    ])
+                    print(f"EVINA POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+            else:
+                print(f"EVINA POSTBACK: No tracked click found for {normalized_phone} ({game_slug_db}/{plan_type})")
+
+        except Exception as e:
+            print(f"EVINA POSTBACK ERROR: {str(e)}")
+            import traceback
+            traceback.print_exc()
+
+        print(f"EVINA SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        return JsonResponse({"status": "success"}, status=200)
+
+    except Exception as e:
+        print(f"EVINA DATASYNC ERROR: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({"status": "received"}, status=200)
+
+
+@csrf_exempt
+def evina_success_redirect(request, game_slug):
+    """
+    Catches the Evina success redirect, authenticates the user, 
+    and sends them to the correct game's domain.
+    """
+    if request.method == "GET":
+        msisdn = request.META.get('HTTP_MSISDN') or request.META.get('HTTP_X_MSISDN')
+        
+        if not msisdn:
+            # If header is missing, we still need to know which error page to send them to!
+            fallback_error_domains = {
+                'naijaiq': 'https://naijaiq.ng',
+                'skillup': 'https://skillupnaija.ng',
+                'goalfest': 'https://goalfest.ng',
+                'mathsolve': 'https://mathsolve.ng'
+            }
+            error_base = fallback_error_domains.get(game_slug, 'https://naijaiq.ng')
+            return redirect(f'{error_base}/evina-error.html')
+
+        # Clean the number
+        if msisdn.startswith('0'):
+            msisdn = '234' + msisdn[1:]
+        elif not msisdn.startswith('234'):
+            msisdn = '234' + msisdn
+
+        # Find or create user
+        # 1. Grab the actual game object using the alias map
+        game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
+        game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
+
+        # 2. Make the username globally unique by attaching the game slug (e.g., "2348012345678_mathsolve")
+        unique_username = f"{msisdn}_{game_slug}"
+
+        # 3. Find or create user strictly for THIS game
+        user, created = User.objects.get_or_create(
+            phone=msisdn,
+            current_game=game_obj,
+            defaults={
+                'username': unique_username, 
+                'wallet_points': 0
+            }
+        )
+
+        # Generate Token
+        refresh = RefreshToken.for_user(user)
+        access_token = str(refresh.access_token)
+
+        # MAP THE DOMAINS
+        game_domains = {
+            'naijaiq':      'https://naijaiq.ng',
+            'skillup':      'https://skillupnaija.ng',
+            'skillupnaija': 'https://skillupnaija.ng',
+            'goalfest':     'https://goalfest.ng',
+            'mathsolve':    'https://mathsolve.ng',
+            'solvemath':    'https://mathsolve.ng',
+        }
+
+        # Look up the domain based on the URL parameter. Default to NaijaIQ if not found.
+        base_url = game_domains.get(game_slug, 'https://naijaiq.ng')
+        
+        # Build the final URL and send them on their way!
+        frontend_game_url = f"{base_url}/index.html?evina_token={access_token}&user_id={user.id}"
+        
+        return redirect(frontend_game_url)
+
+    return JsonResponse({"error": "Method not allowed"}, status=405)
+
+
+# ==========================================
+# EVINA CHECKOUT ENTRY POINT (Campaign Gateway)
+# ==========================================
+
+# Your universal traffic source identifier assigned by Evina/MTN
+# Confirm the exact string with Evina — this is what they registered for VASNET
+EVINA_TRFSRC = "vasnet"
+
+# Per-game, per-plan Evina checkout URLs (as given by MTN after integration)
+EVINA_CAMPAIGN_MAP = {
+    "goalfest": {
+        "daily":   "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/937/goalfest-17c27",
+        "weekly":  "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/938/goalfest-17c27-1776",
+        "monthly": "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/939/goalfest-17c27-1777",
+    },
+    "skillup": {
+        "daily":   "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/940/skillup-naija-5c049",
+        "weekly":  "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/941/skillup-naija-5c049-1779",
+        "monthly": "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/942/skillup-naija-5c049-1780",
+    },
+    "naijaiq": {
+        "daily":   "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/943/naijaiq-192fc",
+        "weekly":  "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/944/naijaiq-192fc-1782",
+        "monthly": "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/945/naijaiq-192fc-1783",
+    },
+    "mathsolve": {
+        "daily":   "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/970/solve-math-8fecb",
+        "weekly":  "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/971/solve-math-8fecb-1812",
+        "monthly": "http://checkout.mtn-ng.dcbprotect.com/v3/lp/mtn-ng/972/solve-math-8fecb-1813",
+    },
+}
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def evina_goto(request, game_slug, plan):
+    """
+    Public entry point for all Evina/DCBProtect campaigns.
+
+    Generates a unique trxId per click, appends mandatory trfsrc,
+    then redirects the user to the correct Evina checkout page.
+
+    This URL is what gets shared in ads, SMS, WhatsApp, social media etc.
+    Example: https://api.vasnet.ng/evina/goto/goalfest/daily/
+             https://api.vasnet.ng/evina/goto/skillup/weekly/
+
+    Optional ?source= override for per-channel tracking:
+    Example: https://api.vasnet.ng/evina/goto/goalfest/daily/?source=whatsapp
+    """
+    game_slug = game_slug.lower().strip()
+    plan = plan.lower().strip()
+
+    game_plans = EVINA_CAMPAIGN_MAP.get(game_slug)
+    if not game_plans:
+        return JsonResponse({"error": f"Invalid game: {game_slug}"}, status=400)
+
+    base_checkout_url = game_plans.get(plan)
+    if not base_checkout_url:
+        return JsonResponse({"error": f"Invalid plan '{plan}' for game '{game_slug}'. Use: daily, weekly, monthly"}, status=400)
+
+    # Unique transaction ID for this specific click
+    trx_id = str(uuid.uuid4())
+
+    # Universal trfsrc — override only if explicitly passed (e.g. for per-channel tracking)
+    trfsrc = request.GET.get('source', EVINA_TRFSRC)
+
+    evina_url = f"{base_checkout_url}?trxId={trx_id}&trfsrc={trfsrc}"
+
+    print(f"EVINA GOTO: game={game_slug}, plan={plan}, trxId={trx_id}, trfsrc={trfsrc}")
+    print(f"Redirecting to: {evina_url}")
+
+    return redirect(evina_url)
     
 
 
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def mtn_direct_login(request):
+    msisdn = (
+        request.headers.get('X-MSISDN') or
+        request.headers.get('x-msisdn') or
+        request.META.get('HTTP_X_MSISDN') or
+        request.META.get('HTTP_MSISDN') or
+        request.GET.get('msisdn')
+    )
+
+    game_slug = request.GET.get('game', 'skillup').strip().lower()
+
+    print(f"--- AUTO-LOGIN --- Game: {game_slug} | MSISDN: {msisdn}")
+    print(f"Headers: {dict(request.headers)}")
+
+    # No MSISDN detected — return a clear failure so frontend shows register form
+    if not msisdn:
+        return Response(
+            {"error": "No MSISDN detected", "show_register": True},
+            status=status.HTTP_200_OK  # 200 so frontend can read the body
+        )
+
+    normalized_phone = normalize_bbc_phone(msisdn)
+    game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
+    game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
+
+    if not game_obj:
+        return Response({"error": f"Invalid game: {game_slug}"}, status=400)
+
+    unique_username = f"{normalized_phone}_{game_slug}"
+    user, created = User.objects.get_or_create(
+        phone=normalized_phone,
+        current_game=game_obj,
+        defaults={
+            'username': unique_username,
+            'email': f"{normalized_phone}@{game_slug}.ng",
+            'wallet_points': 300
+        }
+    )
+    
+    # Log signup bonus for brand new users
+    if created:
+        Transaction.objects.create(
+            user=user,
+            score=300,
+            difficulty="Automated MTN Signup Bonus",
+            created_at=timezone.now(),
+        )
+        RewardHistory.objects.create(
+            user=user,
+            description="Welcome bonus on first MTN auto-login",
+            points_earned=300,
+            points_spent=0,
+            balance_after=user.wallet_points,
+        )
+
+    # Sweep any pending BBC payment
+    pending_record = PendingBBCPayment.objects.filter(
+        phone=normalized_phone, game=game_obj
+    ).first()
+    if pending_record:
+        user.wallet_points += pending_record.wallet_points
+        user.save(update_fields=['wallet_points'])
+        Transaction.objects.create(
+            user=user,
+            score=pending_record.wallet_points,
+            difficulty="Claimed Pending BBC Top-up",
+            created_at=timezone.now(),
+        )
+        pending_record.delete()
+
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+
+    # ✅ Return JSON instead of redirect — frontend handles navigation
+    return Response({
+        "access": access_token,
+        "user_id": user.id,
+        "game": game_slug,
+        "created": created,
+    }, status=status.HTTP_200_OK)
+    
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def mtn_service_entry(request, game_slug):
+    msisdn = (
+        request.GET.get('msisdn') or
+        request.GET.get('phone') or
+        request.GET.get('subscriber') or
+        request.GET.get('callingParty') or
+        request.GET.get('msisdn_no')
+    )
+
+    game_slug = (game_slug or '').strip().lower()
+
+    print(f"--- MTN SERVICE ENTRY --- Game: {game_slug} | MSISDN: {msisdn}")
+    print(f"All params: {dict(request.GET)}")
+
+    game_domains = {
+        'naijaiq':   'https://naijaiq.ng',
+        'skillup':   'https://skillupnaija.ng',
+        'goalfest':  'https://goalfest.ng',
+        'mathsolve': 'https://mathsolve.ng',
+    }
+    base_url = game_domains.get(game_slug, 'https://naijaiq.ng')
+
+    if not msisdn:
+        print(f"WARNING: No MSISDN found in params for {game_slug}")
+        # ✅ Mathsolve has no /register page — fall back to root
+        if game_slug == 'mathsolve':
+            return redirect(f"{base_url}/?no_msisdn=1")
+        return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
+
+    normalized_phone = normalize_bbc_phone(msisdn)
+    game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
+    game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
+
+    if not game_obj:
+        print(f"WARNING: Invalid game identifier: {game_slug}")
+        if game_slug == 'mathsolve':
+            return redirect(f"{base_url}/?no_msisdn=1")
+        return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
+
+    unique_username = f"{normalized_phone}_{game_slug}"
+    user, created = User.objects.get_or_create(
+        phone=normalized_phone,
+        current_game=game_obj,
+        defaults={
+            'username': unique_username,
+            'email': f"{normalized_phone}@{game_slug}.ng",
+            'wallet_points': 300
+        }
+    )
+
+    if created:
+        Transaction.objects.create(
+            user=user,
+            score=300,
+            difficulty="Automated MTN Signup Bonus",
+            created_at=timezone.now(),
+        )
+        RewardHistory.objects.create(
+            user=user,
+            description="Welcome bonus via MTN service URL",
+            points_earned=300,
+            points_spent=0,
+            balance_after=user.wallet_points,
+        )
+
+    pending_record = PendingBBCPayment.objects.filter(
+        phone=normalized_phone, game=game_obj
+    ).first()
+    if pending_record:
+        user.wallet_points += pending_record.wallet_points
+        user.save(update_fields=['wallet_points'])
+        Transaction.objects.create(
+            user=user,
+            score=pending_record.wallet_points,
+            difficulty="Claimed Pending BBC Top-up",
+            created_at=timezone.now(),
+        )
+        pending_record.delete()
+
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+
+    # ✅ Mathsolve redirects to root, not /{game_slug}/categories
+    if game_slug == 'mathsolve':
+        return redirect(
+            f"{base_url}/?token={access_token}&user_id={user.id}"
+        )
+
+    return redirect(
+        f"{base_url}/{game_slug}/categories?token={access_token}&user_id={user.id}"
+    )
+    
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def mathsolve_entry(request):
+    msisdn = (
+        request.headers.get('X-MSISDN') or
+        request.META.get('HTTP_X_MSISDN') or
+        request.META.get('HTTP_MSISDN') or
+        request.GET.get('msisdn')
+    )
+
+    if not msisdn:
+        # Non-MTN visitor — send them to the app normally
+        return redirect('https://mathsolve.ng?no_msisdn=1')
+
+    normalized_phone = normalize_bbc_phone(msisdn)
+    game_obj = Game.objects.filter(name__iexact="Math Solve").first()
+
+    if not game_obj:
+        return redirect('https://mathsolve.ng?no_msisdn=1')
+
+    user, created = User.objects.get_or_create(
+        phone=normalized_phone,
+        current_game=game_obj,
+        defaults={
+            'username': f"{normalized_phone}_mathsolve",
+            'email': f"{normalized_phone}@mathsolve.ng",
+        }
+    )
+
+    if created:
+        Transaction.objects.create(
+            user=user,
+            score=0,
+            difficulty="Automated MTN Signup",
+            created_at=timezone.now(),
+        )
+
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+
+    return redirect(
+        f"https://mathsolve.ng?token={access_token}&user_id={user.id}"
+    )
+    
+    
+    
+# ==========================================
+# SCIENLAB CONFIGURATION
+# ==========================================
+
+SCIENLAB_CAMPAIGN_MAP = {
+    "goalfest":  {"campaign_id": "6a202ed7eab92829ecdd6104", "service_id": "234102200008650", "game": "GoalFest"},
+    "skillup":   {"campaign_id": "6a202ee9eab92829ecdd6126", "service_id": "234102200008635", "game": "SkillUp Naija"},
+    "naijaiq":   {"campaign_id": "6a202efbeab92829ecdd6148", "service_id": "234102200008631", "game": "NaijaIQ"},
+    "mathsolve": {"campaign_id": "6a202f09eab92829ecdd617e", "service_id": "234102200008629", "game": "Math Solve"},
+}
+
+SCIENLAB_GAME_DOMAINS = {
+    "goalfest":  "https://goalfest.ng",
+    "skillup":   "https://skillupnaija.ng",
+    "naijaiq":   "https://naijaiq.ng",
+    "mathsolve": "https://mathsolve.ng",
+}
+
+# ==========================================
+# SCIENLAB TOKEN HELPER
+# ==========================================
+
+_scienlab_token_cache = {"token": None, "expires_at": None}
+
+def get_scienlab_token():
+    """
+    Fetches a Scienlab access token, caching it until it expires.
+    """
+    now = datetime.utcnow()
+
+    # Return cached token if still valid
+    if (
+        _scienlab_token_cache["token"] and
+        _scienlab_token_cache["expires_at"] and
+        now < _scienlab_token_cache["expires_at"]
+    ):
+        return _scienlab_token_cache["token"]
+
+    try:
+        response = requests.post(
+            settings.SCIENLAB_TOKEN_URL,
+            json={
+                "username": settings.SCIENLAB_USERNAME,
+                "password": settings.SCIENLAB_PASSWORD,
+            },
+            timeout=10
+        )
+        data = response.json()
+        print(f"SCIENLAB TOKEN RESPONSE: {data}")
+
+        token = data.get("token") or data.get("access_token") or data.get("data", {}).get("token")
+
+        if not token:
+            print(f"SCIENLAB: Could not extract token from response: {data}")
+            return None
+
+        # Cache for 50 minutes (tokens typically last 60)
+        _scienlab_token_cache["token"] = token
+        _scienlab_token_cache["expires_at"] = now + timedelta(minutes=50)
+
+        return token
+
+    except Exception as e:
+        print(f"SCIENLAB TOKEN ERROR: {e}")
+        return None
+
+
+# ==========================================
+# SCIENLAB CHECKOUT REDIRECT HELPER
+# ==========================================
+
+def get_scienlab_landing_url(game_slug, traffic_source="Organic"):
+    config = SCIENLAB_CAMPAIGN_MAP.get(game_slug.lower())
+    if not config:
+        return None
+
+    unique_trx_id = f"VAS_{int(datetime.utcnow().timestamp())}_{uuid.uuid4().hex[:8]}"
+    campaign_id = config["campaign_id"]
+
+    return (
+        f"http://ngm.scienlabs.com/mtnng/{campaign_id}"
+        f"?traffic_source={traffic_source}&transaction_id={unique_trx_id}"
+    )
+
+
+# ==========================================
+# SCIENLAB DATASYNC WEBHOOK
+# ==========================================
+
+@csrf_exempt
+def scienlab_datasync_webhook(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        # Log everything first — helps debug until we confirm their exact payload
+        print(f"=== SCIENLAB WEBHOOK ===")
+        print(f"Headers: {dict(request.headers)}")
+        raw_body = request.body.decode('utf-8')
+        print(f"Body: {raw_body}")
+        print(f"========================")
+
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError:
+            print(f"SCIENLAB NON-JSON BODY: {raw_body}")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # ── Extract fields (adjust keys once first real payload is seen) ──
+        # Common patterns across telco APIs:
+        msisdn = (
+            payload.get("msisdn") or
+            payload.get("phoneNumber") or
+            payload.get("callingParty") or
+            payload.get("subscriber") or
+            payload.get("phone")
+        )
+        status = (
+            payload.get("status") or
+            payload.get("resultCode") or
+            payload.get("result") or
+            payload.get("subscriptionStatus")
+        )
+        service_id = (
+            payload.get("serviceId") or
+            payload.get("service_id") or
+            payload.get("serviceID")
+        )
+        plan_type_raw = (
+            payload.get("plan") or
+            payload.get("planType") or
+            payload.get("subscriptionType") or
+            payload.get("productType") or
+            "daily"
+        )
+
+        print(f"SCIENLAB EXTRACTED: msisdn={msisdn}, status={status}, service_id={service_id}, plan={plan_type_raw}")
+
+        # ── Only process successful subscriptions ──
+        success_values = ["success", "active", "0", "00", "successful", "1"]
+        if str(status).lower() not in success_values:
+            print(f"SCIENLAB: Ignoring non-success status: {status}")
+            return JsonResponse({"status": "ignored"}, status=200)
+
+        if not msisdn:
+            print("SCIENLAB: No MSISDN in payload")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # ── Normalize plan type ──
+        plan_type_raw = str(plan_type_raw).lower()
+        if "week" in plan_type_raw or "bi" in plan_type_raw:
+            plan_type = "weekly"
+        elif "month" in plan_type_raw:
+            plan_type = "monthly"
+        else:
+            plan_type = "daily"
+
+        # ── Resolve game from service_id ──
+        game_slug = None
+        game_name = None
+        for slug, config in SCIENLAB_CAMPAIGN_MAP.items():
+            if str(config["service_id"]) == str(service_id):
+                game_slug = slug
+                game_name = config["game"]
+                break
+
+        if not game_name:
+            print(f"SCIENLAB: Unknown service_id: {service_id}")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # ── Normalize phone ──
+        normalized_phone = normalize_bbc_phone(msisdn)
+        game_obj = Game.objects.filter(name__iexact=game_name).first()
+
+        if not game_obj:
+            print(f"SCIENLAB: Game not found: {game_name}")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # ── Idempotency check ──
+        five_minutes_ago = timezone.now() - timedelta(minutes=5)
+        recent_sub = Subscription.objects.filter(
+            user__phone=normalized_phone,
+            user__current_game=game_obj,
+            plan_type=plan_type,
+            created_at__gte=five_minutes_ago
+        ).first()
+
+        if recent_sub:
+            print(f"SCIENLAB DUPLICATE IGNORED: {normalized_phone} already has {plan_type} sub for {game_name}")
+            return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+        # ── Find or create user ──
+        user = User.objects.filter(phone=normalized_phone, current_game=game_obj).first()
+
+        if not user:
+            unique_username = f"{normalized_phone}_{game_slug}"
+            user = User.objects.create(
+                username=unique_username,
+                phone=normalized_phone,
+                email=f"{normalized_phone}@{game_slug}.vasnet.ng",
+                current_game=game_obj,
+                wallet_points=300
+            )
+            Transaction.objects.create(
+                user=user,
+                score=300,
+                difficulty="Scienlab MTN Signup Bonus",
+                created_at=timezone.now(),
+            )
+            RewardHistory.objects.create(
+                user=user,
+                description="Welcome bonus on Scienlab registration",
+                points_earned=300,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+
+        # ── Cancellation check ──
+        last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
+        if last_sub and last_sub.is_cancelled:
+            print(f"SCIENLAB WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
+            return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
+
+        # ── Create subscription ──
+        amount_map = {"daily": 100, "weekly": 200, "monthly": 500}
+        amount_naira = amount_map.get(plan_type, 100)
+        rp_added = amount_naira * 10
+
+        Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+
+        now = timezone.now()
+        if plan_type == "daily":
+            expires_at = now + timedelta(hours=24)
+        elif plan_type == "weekly":
+            expires_at = now + timedelta(days=7)
+        else:
+            expires_at = now + timedelta(days=30)
+
+        Subscription.objects.create(
+            user=user,
+            plan_type=plan_type,
+            amount=amount_naira,
+            is_active=True,
+            is_cancelled=False,
+            expires_at=expires_at
+        )
+
+        user.wallet_points += rp_added
+        user.save(update_fields=["wallet_points"])
+
+        Transaction.objects.create(
+            user=user,
+            score=rp_added,
+            difficulty=f"Scienlab MTN Top-up ({plan_type.title()})",
+            created_at=timezone.now(),
+        )
+
+        RewardHistory.objects.create(
+            user=user,
+            description=f"Scienlab MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+            points_earned=rp_added,
+            points_spent=0,
+            balance_after=user.wallet_points,
+        )
+
+        print(f"SCIENLAB SUCCESS: {normalized_phone} subscribed to {game_name} ({plan_type})")
+        return JsonResponse({"status": "success"}, status=200)
+
+    except Exception as e:
+        print(f"SCIENLAB WEBHOOK ERROR: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({"status": "received"}, status=200)
+    
+    
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def scienlab_success_redirect(request, game_slug):
+    """
+    Scienlab redirects here after successful subscription.
+    MSISDN is injected by MTN's network when user is on mobile data.
+    We find or create the user and auto-login them directly into the game.
+    """
+    msisdn = (
+        request.GET.get('msisdn') or
+        request.GET.get('callingParty') or
+        request.GET.get('subscriber') or
+        request.META.get('HTTP_X_MSISDN') or
+        request.META.get('HTTP_MSISDN')
+    )
+
+    print(f"SCIENLAB REDIRECT: game={game_slug}, msisdn={msisdn}")
+    print(f"SCIENLAB REDIRECT PARAMS: {dict(request.GET)}")
+    print(f"SCIENLAB REDIRECT HEADERS: {dict(request.headers)}")
+
+    game_domains = {
+        'goalfest':  'https://goalfest.ng',
+        'skillup':   'https://skillupnaija.ng',
+        'naijaiq':   'https://naijaiq.ng',
+        'mathsolve': 'https://mathsolve.ng',
+    }
+    base_url = game_domains.get(game_slug, 'https://skillupnaija.ng')
+
+    if not msisdn:
+        # No MSISDN — user may be on WiFi or PC, send to register page
+        print(f"SCIENLAB REDIRECT: No MSISDN for {game_slug}, redirecting to register")
+        return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
+
+    normalized_phone = normalize_bbc_phone(msisdn)
+    game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
+    game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
+
+    if not game_obj:
+        return redirect(f"{base_url}/{game_slug}/register")
+
+    # Find or create user — don't wait for datasync webhook, it may not have fired yet
+    unique_username = f"{normalized_phone}_{game_slug}"
+    user, created = User.objects.get_or_create(
+        phone=normalized_phone,
+        current_game=game_obj,
+        defaults={
+            'username': unique_username,
+            'email': f"{normalized_phone}@{game_slug}.ng",
+            'wallet_points': 300,
+        }
+    )
+
+    if created:
+        Transaction.objects.create(
+            user=user,
+            score=300,
+            difficulty="Scienlab Auto-Login Signup Bonus",
+            created_at=timezone.now(),
+        )
+        RewardHistory.objects.create(
+            user=user,
+            description="Welcome bonus on Scienlab auto-login",
+            points_earned=300,
+            points_spent=0,
+            balance_after=user.wallet_points,
+        )
+
+    # Generate JWT and redirect straight into the game
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+
+    print(f"SCIENLAB AUTO-LOGIN: {normalized_phone} → {game_slug}, user_id={user.id}, created={created}")
+
+    return redirect(
+        f"{base_url}/{game_slug}/register"
+        f"?token={access_token}&user_id={user.id}&fresh=true"
+    )
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def scienlab_goto(request, game_slug):
+    """
+    Public shareable entry point for Scienlab campaigns.
+    Generates a unique transaction_id per click and redirects to Scienlab.
+    This is the URL that gets shared in ads, SMS, WhatsApp, social media etc.
+    """
+    config = SCIENLAB_CAMPAIGN_MAP.get(game_slug.lower())
+
+    if not config:
+        return JsonResponse({"error": "Invalid game"}, status=400)
+
+    # Detect traffic source from referrer or query param
+    traffic_source = request.GET.get('source', 'Organic')
+
+    # Generate unique transaction ID for this specific click
+    unique_trx_id = f"VAS_{int(datetime.utcnow().timestamp())}_{uuid.uuid4().hex[:8]}"
+
+    campaign_id = config["campaign_id"]
+
+    scienlab_url = (
+        f"http://ngm.scienlabs.com/mtnng/{campaign_id}"
+        f"?traffic_source={traffic_source}&transaction_id={unique_trx_id}"
+    )
+
+    print(f"SCIENLAB GOTO: game={game_slug}, trx={unique_trx_id}, source={traffic_source}")
+
+    return redirect(scienlab_url)
+
+
+# ==========================================
+# mFILTERIT INTEGRATION
+# ==========================================
+
+@csrf_exempt
+def mfilterit_datasync(request, game_slug):
+    """
+    Receives background payment confirmation from mFilterIt.
+    Payload structure is identical to Evina datasync.
+    """
+    if request.method not in ["POST", "GET"]:
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        # Handle both GET and POST — mFilterIt switched to GET requests from July 24th
+        if request.method == "GET":
+            payload = request.GET.dict()
+        else:
+            try:
+                payload = json.loads(request.body)
+            except Exception:
+                payload = request.POST.dict()
+
+        print(f"MFILTERIT DATASYNC PAYLOAD ({request.method}): {payload}")
+
+        msisdn      = payload.get('msisdn', '')
+        activation  = str(payload.get('activation', '0'))
+        description = payload.get('description', '')
+        product_id  = str(payload.get('productID', ''))
+        trx_id      = payload.get('trxId', '')
+
+        # ── Look up trfsrc from AdsClick record ──
+        from ads.models import AdsClick
+        # For mFilterIt, trfsrc comes directly from the payload
+        trfsrc_used = payload.get('trfsrc', msisdn) or 'vasnet'
+
+        # Only process successful activations
+        if activation != '1':
+            print(f"MFILTERIT IGNORED: activation={activation}, description={description}, trxId={trx_id}, trfsrc={trfsrc_used}")
+            return JsonResponse({"status": "ignored", "reason": description}, status=200)
+
+        # Resolve game and plan from productID
+        plan_info = BBC_PLAN_MAP.get(product_id)
+        if not plan_info:
+            print(f"MFILTERIT: Unknown productID: {product_id}")
+            return JsonResponse({"status": "unknown_product"}, status=200)
+
+        game_name    = plan_info["game"]
+        game_slug_db = plan_info["game_slug"]
+        plan_type    = plan_info["plan"]
+
+        # Normalize phone
+        normalized_phone = normalize_bbc_phone(msisdn)
+        game_obj = Game.objects.filter(name__iexact=game_name).first()
+
+        if not game_obj:
+            print(f"MFILTERIT: Game not found in DB: {game_name}")
+            return JsonResponse({"status": "received"}, status=200)
+
+        # Idempotency check by trxId — same event delivered twice
+        if Transaction.objects.filter(metadata__mfilterit_trx_id=trx_id).exists():
+            print(f"MFILTERIT DUPLICATE IGNORED: trxId={trx_id}")
+            return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+        # Find or create user
+        unique_username = f"{normalized_phone}_{game_slug_db}"
+        user, created = User.objects.get_or_create(
+            phone=normalized_phone,
+            current_game=game_obj,
+            defaults={
+                'username': unique_username,
+                'email': f"{normalized_phone}@{game_slug_db}.ng",
+                'wallet_points': 300,
+            }
+        )
+
+        # ── Free-trial detection ──
+        # Same proxy as mfilterit_success: no field in this payload distinguishes
+        # trial vs real charge, but "does this user already have ANY Subscription
+        # for this game" reliably identifies their very first-ever subscribe event
+        # — which is what MTN's free trial applies to for naijaiq/mathsolve.
+        FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
+        is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
+        is_free_trial_event = is_first_ever_for_game and (game_slug_db in FREE_TRIAL_GAMES)
+
+        if is_free_trial_event:
+            amount_naira = 0
+            print(f"MFILTERIT DATASYNC FREE TRIAL: {normalized_phone} → {game_slug_db} Day-1 signup, recording ₦0")
+        else:
+            amount_naira = plan_info["amount"]
+
+        rp_added = amount_naira * 10
+        now = timezone.now()
+
+        # Check if already processed via mfilterit_success in the last 2 hours
+        two_hours_ago = now - timedelta(hours=2)
+        already_processed = Transaction.objects.filter(
+            user=user,
+            difficulty__icontains="mFilterIt MTN Top-up",
+            created_at__gte=two_hours_ago
+        ).exists()
+
+        if already_processed:
+            print(f"MFILTERIT DATASYNC: Already processed via success redirect for {normalized_phone}")
+            return JsonResponse({"status": "duplicate_ignored"}, status=200)
+
+        # Cross-channel guard — BBC's datasync webhook is the authoritative billing
+        # source and fires for the same conversions mFilterIt does. If BBC already
+        # recorded a real charge for this user+game recently, don't record revenue
+        # again here — but still continue on to fire postback below, since
+        # publishers get credited for the conversion regardless of which channel
+        # ended up recording the money.
+        recent_bbc_charge = Transaction.objects.filter(
+            user=user,
+            difficulty__icontains="BBC Airtime Top-up",
+            created_at__gte=now - timedelta(hours=48),
+        ).exists()
+
+        billing_recorded = False
+
+        if created:
+            Transaction.objects.create(
+                user=user,
+                score=300,
+                difficulty="mFilterIt MTN Signup Bonus",
+                created_at=now,
+            )
+            RewardHistory.objects.create(
+                user=user,
+                description="Welcome bonus on mFilterIt registration",
+                points_earned=300,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+
+        if recent_bbc_charge:
+            print(f"MFILTERIT DATASYNC SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug_db}")
+            # Zero-value channel marker — see comment in evina_datasync_webhook
+            Transaction.objects.create(
+                user=user,
+                score=0,
+                difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
+                created_at=now,
+                metadata={"mfilterit_trx_id": trx_id, "deferred_to_bbc": True},
+            )
+        else:
+            # ── Cancellation check ──
+            last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
+            if last_sub and last_sub.is_cancelled:
+                print(f"MFILTERIT WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
+                return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
+
+            # Deactivate any existing subscription and create new one
+            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+
+            expires_at = now + (
+                timedelta(hours=24) if plan_type == "daily" else
+                timedelta(days=7)   if plan_type == "weekly" else
+                timedelta(days=30)
+            )
+
+            Subscription.objects.create(
+                user=user,
+                plan_type=plan_type,
+                amount=amount_naira,
+                is_active=True,
+                is_cancelled=False,
+                expires_at=expires_at,
+            )
+
+            # Credit wallet
+            user.wallet_points += rp_added
+            user.save(update_fields=["wallet_points"])
+
+            Transaction.objects.create(
+                user=user,
+                score=rp_added,
+                difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
+                created_at=now,
+                metadata={"mfilterit_trx_id": trx_id},
+            )
+
+            RewardHistory.objects.create(
+                user=user,
+                description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                points_earned=rp_added,
+                points_spent=0,
+                balance_after=user.wallet_points,
+            )
+
+            billing_recorded = True
+
+        # ── Fire postback if this conversion came from a tracked click ──
+        # Runs regardless of billing_recorded — publishers get credited for the
+        # conversion whether it's a free trial, a real charge, or a charge BBC
+        # already recorded. amount_naira here is the correctly-determined real
+        # figure (0 for trial), so ads-table revenue stays accurate either way.
+        try:
+            # Match by phone + game (one record per user per game)
+            ads_click = AdsClick.objects.filter(
+                phone_number__in=[normalized_phone, msisdn],
+                game=game_slug_db,
+            ).order_by('-date_created').first()
+
+            # Fallback: match by game/plan where phone is empty (first conversion, no MSISDN at click time)
+            if not ads_click:
+                ads_click = AdsClick.objects.filter(
+                    phone_number__isnull=True,
+                    converted=False,
+                    game=game_slug_db,
+                    plan=plan_type,
+                ).order_by('-date_created').first()
+
+            if ads_click:
+                now_ts = timezone.now()
+                if not ads_click.converted:
+                    # First time conversion — new user
+                    ads_click.converted          = True
+                    ads_click.converted_at       = now_ts
+                    ads_click.phone_number       = normalized_phone
+                    ads_click.amount_played      = amount_naira
+                    ads_click.amount_paid        = amount_naira
+                    ads_click.number_of_renewals = 0
+                    ads_click.is_new_user        = True
+                    ads_click.game_type          = f"{game_slug_db.upper()} {plan_type.upper()} AUTO"
+                    ads_click.last_updated       = now_ts
+                    ads_click.save(update_fields=[
+                        'converted', 'converted_at', 'phone_number',
+                        'amount_played', 'amount_paid', 'number_of_renewals',
+                        'is_new_user', 'game_type', 'last_updated'
+                    ])
+                    from ads.views import fire_postback
+                    fire_postback(ads_click)
+                    print(f"MFILTERIT POSTBACK FIRED: click_id={ads_click.click_id}, game={game_slug_db}, new user, renewals=1, amount_paid={amount_naira}")
+                else:
+                    # Existing user — update renewals but don't fire postback
+                    ads_click.number_of_renewals += 1
+                    ads_click.amount_paid += amount_naira  # running total of actual charges
+                    # ads_click.amount_played = amount_naira  # latest charged amount
+                    ads_click.is_new_user = False
+                    ads_click.last_updated = timezone.now()
+                    ads_click.save(update_fields=[
+                        'number_of_renewals', 'amount_paid', 'amount_played',
+                        'is_new_user', 'last_updated'
+                    ])
+                    print(f"MFILTERIT POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+            else:
+                print(f"MFILTERIT POSTBACK: No tracked click found for {normalized_phone} ({game_slug_db}/{plan_type})")
+
+        except Exception as e:
+            print(f"MFILTERIT POSTBACK ERROR: {str(e)}")
+            import traceback
+            traceback.print_exc()
+
+        print(f"MFILTERIT SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        return JsonResponse({"status": "success"}, status=200)
+
+    except Exception as e:
+        print(f"MFILTERIT DATASYNC ERROR: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({"status": "received"}, status=200)
+
+
+@csrf_exempt
+def mfilterit_success(request, game_slug):
+    """
+    mFilterIt redirects here after successful subscription.
+    mFilterIt calls this server-side via axios with full subscription details.
+    We handle: auto-login, wallet crediting, subscription creation, and postback firing.
+    """
+    from ads.models import AdsClick
+    from ads.views import fire_postback
+
+    game_slug = game_slug.lower().strip()
+
+    game_domains = {
+        'goalfest':  'https://goalfest.ng',
+        'skillup':   'https://skillupnaija.ng',
+        'naijaiq':   'https://naijaiq.ng',
+        'mathsolve': 'https://mathsolve.ng',
+    }
+    base_url = game_domains.get(game_slug, 'https://naijaiq.ng')
+
+    # Read MSISDN from query param (mFilterIt passes as param, not header)
+    msisdn = (
+        request.GET.get('msisdn') or
+        request.META.get('HTTP_MSISDN') or
+        request.META.get('HTTP_X_MSISDN') or
+        request.headers.get('X-MSISDN') or
+        request.headers.get('MSISDN')
+    )
+
+    print(f"MFILTERIT SUCCESS: game={game_slug}, msisdn={msisdn}")
+    print(f"MFILTERIT SUCCESS METHOD: {request.method}, content_type={request.content_type}")
+    print(f"MFILTERIT SUCCESS HEADERS: {dict(request.headers)}")
+    print(f"MFILTERIT SUCCESS PARAMS: {dict(request.GET)}")
+    # ── TEMP DEBUG: capture raw body too — docstring claims axios sends a
+    # POST body with "full subscription details", but the code below only
+    # ever reads request.GET. Logging this to check if we're dropping data. ──
+    try:
+        raw_body = request.body.decode('utf-8', errors='replace') if request.body else ''
+    except Exception as e:
+        raw_body = f"<unreadable: {e}>"
+    print(f"MFILTERIT SUCCESS RAW BODY: {raw_body}")
+    print(f"MFILTERIT SUCCESS POST DICT: {dict(request.POST)}")
+
+    # ── Read payload params FIRST before creating any user ──
+    sdp_success = request.GET.get('sdp_success', 'false')
+    product_id  = request.GET.get('subscriptionDescription', '')
+    source      = request.GET.get('trfsrc', 'vasnet')
+
+    # ── Override game_slug from actual product ID BEFORE get_or_create ──
+    # mFilterIt routes all games to MathSolve success URL — fix it here
+    if product_id and BBC_PLAN_MAP.get(product_id):
+        actual_plan_info = BBC_PLAN_MAP.get(product_id)
+        actual_game_slug = actual_plan_info["game_slug"]
+        if actual_game_slug != game_slug:
+            print(f"MFILTERIT SUCCESS GAME OVERRIDE: URL={game_slug} → actual={actual_game_slug} (productID={product_id})")
+            game_slug = actual_game_slug
+            base_url = game_domains.get(game_slug, base_url)
+
+    if not msisdn:
+        print(f"MFILTERIT SUCCESS: No MSISDN detected for {game_slug}, redirecting to register")
+        return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
+
+    # Normalize phone
+    normalized_phone = normalize_bbc_phone(msisdn)
+
+    # ── Resolve correct game object after override ──
+    game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
+    game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
+
+    if not game_obj:
+        return redirect(f"{base_url}/{game_slug}/register")
+
+    # ── Now get_or_create under the CORRECT game ──
+    unique_username = f"{normalized_phone}_{game_slug}"
+    user, created = User.objects.get_or_create(
+        phone=normalized_phone,
+        current_game=game_obj,
+        defaults={
+            'username': unique_username,
+            'email': f"{normalized_phone}@{game_slug}.ng",
+            'wallet_points': 300,
+        }
+    )
+
+    if created:
+        Transaction.objects.create(
+            user=user,
+            score=300,
+            difficulty="mFilterIt Auto-Login Signup Bonus",
+            created_at=timezone.now(),
+        )
+        RewardHistory.objects.create(
+            user=user,
+            description="Welcome bonus on mFilterIt auto-login",
+            points_earned=300,
+            points_spent=0,
+            balance_after=user.wallet_points,
+        )
+
+    # ── Process subscription ──
+    try:
+        if sdp_success == 'true' and product_id:
+            plan_info = BBC_PLAN_MAP.get(product_id)
+
+            if plan_info:
+                plan_type = plan_info["plan"]
+                now       = timezone.now()
+
+                # ── Free-trial detection ──
+                # mFilterIt's payload has no field telling us trial vs real charge
+                # (unlike BBC's operationId). But since each User row is scoped to
+                # one game (unique on phone+current_game), "does this user already
+                # have ANY Subscription for this game" is a reliable proxy for
+                # "is this their very first-ever subscribe event" — which is exactly
+                # what MTN's free trial applies to for naijaiq/mathsolve. This
+                # mirrors BBC's operationId=='SN' logic so free trials get recorded
+                # as ₦0 no matter which channel's webhook happens to arrive first.
+                FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
+                is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
+                is_free_trial_event = is_first_ever_for_game and (game_slug in FREE_TRIAL_GAMES)
+
+                if is_free_trial_event:
+                    amount_naira = 0
+                    print(f"MFILTERIT FREE TRIAL: {normalized_phone} → {game_slug} Day-1 signup, recording ₦0")
+                else:
+                    amount_naira = plan_info["amount"]
+
+                rp_added = amount_naira * 10
+
+                # Idempotency — avoid double crediting from mFilterIt itself, same day
+                already_processed = Transaction.objects.filter(
+                    user=user,
+                    difficulty__icontains="mFilterIt MTN Top-up",
+                    created_at__date=now.date()
+                ).exists()
+
+                # Cross-channel guard — BBC's datasync webhook is the authoritative
+                # billing source and fires for the same conversions mFilterIt does.
+                # If BBC already recorded a real charge for this user+game recently,
+                # don't record revenue again here. Window is 48h (not same-calendar-
+                # day) since BBC's confirmation can land on either side of midnight.
+                recent_bbc_charge = Transaction.objects.filter(
+                    user=user,
+                    difficulty__icontains="BBC Airtime Top-up",
+                    created_at__gte=now - timedelta(hours=48),
+                ).exists()
+
+                billing_recorded = False
+
+                if already_processed:
+                    print(f"MFILTERIT SUCCESS DUPLICATE: {normalized_phone} already processed today")
+                elif recent_bbc_charge:
+                    print(f"MFILTERIT SUCCESS SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug}")
+                    # Zero-value channel marker — see comment in evina_datasync_webhook
+                    Transaction.objects.create(
+                        user=user,
+                        score=0,
+                        difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
+                        created_at=now,
+                        metadata={"mfilterit_product_id": product_id, "deferred_to_bbc": True},
+                    )
+                else:
+                    # Cancellation check
+                    last_sub = Subscription.objects.filter(
+                        user=user
+                    ).order_by('-created_at').first()
+
+                    if last_sub and last_sub.is_cancelled:
+                        print(f"MFILTERIT SUCCESS IGNORED: {normalized_phone} cancelled subscription")
+                    else:
+                        # Deactivate old subscriptions
+                        Subscription.objects.filter(
+                            user=user, is_active=True
+                        ).update(is_active=False)
+
+                        expires_at = now + (
+                            timedelta(hours=24) if plan_type == "daily" else
+                            timedelta(days=7)   if plan_type == "weekly" else
+                            timedelta(days=30)
+                        )
+
+                        Subscription.objects.create(
+                            user=user,
+                            plan_type=plan_type,
+                            amount=amount_naira,
+                            is_active=True,
+                            is_cancelled=False,
+                            expires_at=expires_at,
+                        )
+
+                        # Credit wallet
+                        user.wallet_points += rp_added
+                        user.save(update_fields=["wallet_points"])
+
+                        Transaction.objects.create(
+                            user=user,
+                            score=rp_added,
+                            difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
+                            created_at=now,
+                            metadata={"mfilterit_product_id": product_id}
+                        )
+
+                        RewardHistory.objects.create(
+                            user=user,
+                            description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                            points_earned=rp_added,
+                            points_spent=0,
+                            balance_after=user.wallet_points,
+                        )
+
+                        billing_recorded = True
+                        print(f"MFILTERIT SUCCESS PROCESSED: {normalized_phone} → {game_slug} ({plan_type}), +{rp_added}pts")
+
+                # ── Fire postback — independent of the billing/dedup outcome above.
+                # Publishers get credited for the conversion whether it's a free
+                # trial day or a real charge, and regardless of which channel ended
+                # up recording the revenue. Traffic-control suppression inside
+                # fire_postback() is unaffected. ──
+                ads_click = AdsClick.objects.filter(
+                    phone_number__in=[normalized_phone, msisdn],
+                    game=game_slug,
+                ).order_by('-date_created').first()
+
+                if not ads_click:
+                    ads_click = AdsClick.objects.filter(
+                        phone_number__isnull=True,
+                        converted=False,
+                        game=game_slug,
+                        plan=plan_type,
+                    ).order_by('-date_created').first()
+
+                if ads_click:
+                    if not ads_click.converted:
+                        ads_click.converted          = True
+                        ads_click.converted_at       = now
+                        ads_click.phone_number       = normalized_phone
+                        ads_click.amount_played      = amount_naira
+                        ads_click.amount_paid        = amount_naira
+                        ads_click.number_of_renewals = 0
+                        ads_click.is_new_user        = True
+                        ads_click.game_type          = f"{game_slug.upper()} {plan_type.upper()} AUTO"
+                        ads_click.last_updated       = now
+                        ads_click.save(update_fields=[
+                            'converted', 'converted_at', 'phone_number',
+                            'amount_played', 'amount_paid', 'number_of_renewals',
+                            'is_new_user', 'game_type', 'last_updated'
+                        ])
+                        fire_postback(ads_click)
+                        print(f"MFILTERIT SUCCESS POSTBACK FIRED: {normalized_phone} → {game_slug}")
+                    elif billing_recorded:
+                        ads_click.number_of_renewals += 1
+                        ads_click.amount_paid += amount_naira
+                        ads_click.is_new_user  = False
+                        ads_click.last_updated = now
+                        ads_click.save(update_fields=[
+                            'number_of_renewals', 'amount_paid',
+                            'is_new_user', 'last_updated'
+                        ])
+                        print(f"MFILTERIT SUCCESS RENEWAL: {normalized_phone} → {game_slug}, renewals={ads_click.number_of_renewals}")
+                    else:
+                        print(f"MFILTERIT SUCCESS: conversion already tracked, no new billing recorded for {normalized_phone}")
+                else:
+                    print(f"MFILTERIT SUCCESS: No AdsClick found for {normalized_phone} ({game_slug})")
+            else:
+                print(f"MFILTERIT SUCCESS: Unknown productID: {product_id}")
+        else:
+            print(f"MFILTERIT SUCCESS: sdp_success={sdp_success}, skipping billing")
+
+    except Exception as e:
+        print(f"MFILTERIT SUCCESS BILLING ERROR: {str(e)}")
+        import traceback
+        traceback.print_exc()
+
+    # Generate JWT and redirect into game
+    refresh = RefreshToken.for_user(user)
+    access_token = str(refresh.access_token)
+
+    frontend_url = f"{base_url}/{game_slug}/register?token={access_token}&user_id={user.id}&fresh=true"
+
+    print(f"MFILTERIT AUTO-LOGIN: {normalized_phone} → {game_slug}, user_id={user.id}, created={created}")
+    return redirect(frontend_url)
+
+
+@csrf_exempt
+def mfilterit_failure(request, game_slug):
+    """
+    mFilterIt redirects here when subscription or payment fails.
+    Sends user to a friendly error page on the game frontend.
+    """
+    game_slug = game_slug.lower().strip()
+
+    game_domains = {
+        'goalfest':  'https://goalfest.ng',
+        'skillup':   'https://skillupnaija.ng',
+        'naijaiq':   'https://naijaiq.ng',
+        'mathsolve': 'https://mathsolve.ng',
+    }
+    base_url = game_domains.get(game_slug, 'https://naijaiq.ng')
+
+    # Log whatever mFilterIt sends on failure for debugging
+    print(f"MFILTERIT FAILURE: game={game_slug}")
+    print(f"MFILTERIT FAILURE PARAMS: {dict(request.GET)}")
+    print(f"MFILTERIT FAILURE HEADERS: {dict(request.headers)}")
+
+    return redirect(f"{base_url}/mfilterit-error.html")
+
+
+MFILTERIT_CAMPAIGN_MAP = {
+    "goalfest": {
+        "daily":   "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008650/23410220000051627",
+        "weekly":  "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008650/23410220000051628",
+        "monthly": "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008650/23410220000051629",
+    },
+    "mathsolve": {
+        "daily":   "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008629/23410220000051582",
+        "weekly":  "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008629/23410220000051583",
+        "monthly": "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008629/23410220000051584",
+    },
+    "naijaiq": {
+        "daily":   "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008631/23410220000051589",
+        "weekly":  "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008631/23410220000051590",
+        "monthly": "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008631/23410220000051591",
+    },
+    "skillup": {
+        "daily":   "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008635/23410220000051598",
+        "weekly":  "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008635/23410220000051599",
+        "monthly": "http://mtn-nigeria-prod.mfilterit.org/sid/234102200008635/23410220000051600",
+    },
+}
+
+MFILTERIT_TRFSRC = "vasnet"
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def mfilterit_goto(request, game_slug, plan):
+    """
+    Public entry point for all mFilterIt campaigns.
+    Appends trfsrc per click and redirects to mFilterIt checkout.
+    This is the URL shared in ads, SMS, WhatsApp, social media etc.
+    Example: https://vasnetapi.pythonanywhere.com/api/mfilterit/goto/goalfest/daily/
+    """
+    import uuid
+    from ads.models import AdsClick
+
+    game_slug = game_slug.lower().strip()
+    plan = plan.lower().strip()
+
+    game_plans = MFILTERIT_CAMPAIGN_MAP.get(game_slug)
+    if not game_plans:
+        return JsonResponse({"error": f"Invalid game: {game_slug}"}, status=400)
+
+    base_checkout_url = game_plans.get(plan)
+    if not base_checkout_url:
+        return JsonResponse({"error": f"Invalid plan '{plan}' for game '{game_slug}'. Use: daily, weekly, monthly"}, status=400)
+
+    # Use publisher source as trfsrc, fallback to vasnet for direct visits
+    raw_source = request.GET.get('source', '').upper()
+    trfsrc = raw_source if raw_source and raw_source != 'UNKNOWN' else MFILTERIT_TRFSRC
+    mfilterit_url = f"{base_checkout_url}?trfsrc={trfsrc}"
+
+    # ── Record the click ──
+    click_id = request.GET.get('click_id', '')
+    if not click_id:
+        click_id = f"AUTO_{uuid.uuid4().hex[:12]}"
+
+    try:
+        ads_click, created = AdsClick.objects.get_or_create(
+            click_id=click_id,
+            defaults={
+                'source':    trfsrc if trfsrc not in ['UNKNOWN', 'vasnet'] else 'UNKNOWN',
+                'game':      game_slug,
+                'plan':      plan,
+                'game_type': f"{game_slug.upper()} {plan.upper()} AUTO",
+            }
+        )
+        if created:
+            print(f"MFILTERIT CLICK RECORDED: click_id={click_id}, source={trfsrc}, game={game_slug}")
+        else:
+            print(f"MFILTERIT CLICK DUPLICATE: click_id={click_id}")
+    except Exception as e:
+        print(f"MFILTERIT CLICK ERROR: {str(e)}")
+
+    print(f"MFILTERIT GOTO: game={game_slug}, plan={plan}, trfsrc={trfsrc}")
+    print(f"Redirecting to: {mfilterit_url}")
+
+    return redirect(mfilterit_url)

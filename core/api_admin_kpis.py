@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import permission_classes
 from core.models import *
 from rest_framework import status, permissions
-from .models import ContactMessage
+from .models import *
 
 # GAME ALIAS MAP — same used everywhere
 GAME_ALIASES = {
@@ -38,7 +38,9 @@ def last_n_months_labels(n=6, fmt="%b"):
     Return list of month-start datetimes for last n months (oldest -> newest),
     and formatted labels like ['Jun','Jul',...]
     """
-    today = timezone.now().date().replace(day=1)
+    from datetime import timezone as dt_timezone, timedelta as dt_timedelta
+    WAT = dt_timezone(dt_timedelta(hours=1))
+    today = timezone.now().astimezone(WAT).date().replace(day=1)
     months = []
     for i in range(n-1, -1, -1):
         m = today - relativedelta(months=i)
@@ -77,21 +79,40 @@ class AdminKPIsView(APIView):
         # ----------------------------
         # METRICS
         # ----------------------------
+        from datetime import timezone as dt_timezone, timedelta as dt_timedelta
+        WAT = dt_timezone(dt_timedelta(hours=1))
         now = timezone.now()
-        today = now.date()
+        today = now.astimezone(WAT).date()
         month_start = today.replace(day=1)
 
         total_users = users.count()
 
-        wallet_sum = users.aggregate(total=Sum("wallet_points"))["total"] or 0
+        # Total revenue = sum of all subscription amounts paid
+        from core.models import Subscription
+        subs = Subscription.objects.all()
+        if game_param:
+            raw = str(game_param).strip().lower()
+            game_name = GAME_ALIASES.get(raw, game_param)
+            if str(game_name).isdigit():
+                subs = subs.filter(user__current_game_id=int(game_name))
+            else:
+                subs = subs.filter(user__current_game__name__iexact=game_name)
+
+        total_revenue = subs.aggregate(total=Sum("amount"))["total"] or 0
+        
+        total_revenue_month = subs.filter(
+            created_at__date__gte=month_start
+        ).aggregate(total=Sum("amount"))["total"] or 0
 
         daily_signups = users.filter(date_joined__date=today).count()
 
         transactions_today = tx.filter(created_at__date=today).count()
 
-        # Revenue chart (THIS is what needed fixing)
-        tx_this_month = (
-            tx.filter(created_at__date__gte=month_start)
+        # Revenue chart — use Subscription model for real amounts
+        subs_this_month = (
+            subs.filter(
+                created_at__date__gte=month_start
+            )
             .values("created_at__date")
             .annotate(total=Sum("amount"))
             .order_by("created_at__date")
@@ -99,7 +120,7 @@ class AdminKPIsView(APIView):
 
         revenue_series = [
             {"date": str(row["created_at__date"]), "amount": float(row["total"] or 0)}
-            for row in tx_this_month
+            for row in subs_this_month
         ]
 
         # Top Players
@@ -113,7 +134,8 @@ class AdminKPIsView(APIView):
 
         return Response({
             "total_users": total_users,
-            "wallet_sum": wallet_sum,
+            "total_revenue": total_revenue,
+            "total_revenue_month": total_revenue_month,
             "daily_signups": daily_signups,
             "total_transactions": transactions_today,
             "revenue_series": revenue_series,

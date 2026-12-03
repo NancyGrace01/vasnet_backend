@@ -27,11 +27,16 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
+DEBUG = os.getenv("DJANGO_DEBUG", "False") == "True"
+
 SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret')
 
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
+
+if not DEBUG:
+    if PAYSTACK_SECRET_KEY and not PAYSTACK_SECRET_KEY.startswith("sk_live_"):
+        raise RuntimeError("Paystack LIVE secret key not detected")
 
 BACKEND_URL = "https://vasnetapi.pythonanywhere.com/api/"
 FRONTEND_URLS = {
@@ -64,6 +69,8 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     "rest_framework.authtoken",
+    'ads',
+    'import_export',
 ]
 
 MIDDLEWARE = [
@@ -191,8 +198,8 @@ REST_FRAMEWORK = {
 from datetime import timedelta
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(hours=4),
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ACCESS_TOKEN_LIFETIME": timedelta(days=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=60),
     "ROTATE_REFRESH_TOKENS": False,
     "BLACKLIST_AFTER_ROTATION": False,
 }
@@ -228,13 +235,23 @@ CORS_ALLOWED_ORIGINS = [
 
     "https://skillupnaija.ng",
     "https://www.skillupnaija.ng",
+    
+    "https://mathsolve.ng",
+    "https://www.mathsolve.ng",
 ]
 
 CORS_ALLOW_CREDENTIALS = True
 # CORS_REPLACE_HTTPS_REFERER = True
 
-CORS_ALLOW_HEADERS = ["*"]
-CORS_ALLOW_ALL_HEADERS = True
+CORS_ALLOW_HEADERS = [
+    "accept",
+    "authorization",
+    "content-type",
+    "user-agent",
+    "x-csrftoken",
+    "x-requested-with",
+]
+
 
 CORS_ALLOW_METHODS = [
     "GET",
@@ -271,6 +288,13 @@ EMAIL_HOST_USER = "info@vasnettechnologies.com"
 EMAIL_HOST_PASSWORD = "_)Vasnet."
 
 DEFAULT_FROM_EMAIL = "info@vasnettechnologies.com"
+
+
+# Scienlab API Credentials
+SCIENLAB_USERNAME = "chidoziechijiok1@gmail.com"
+SCIENLAB_PASSWORD = "eFmLtv1n4sXspiZ4IcaoV5RDTMQJaXKX"
+SCIENLAB_TOKEN_URL = "https://telco-mtnng.scienlabs.com/api/get_token"
+SCIENLAB_CG_REQUEST_URL = "https://telco-mtnng.scienlabs.com/api/MTNNG/cg_request"
 
 
 

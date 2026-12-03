@@ -68,3 +68,9 @@ class ContactMessageAdmin(admin.ModelAdmin):
     readonly_fields = ("created_at", "ip_address", "user_agent")
 
 
+@admin.register(PendingBBCPayment)
+class PendingBBCPaymentAdmin(admin.ModelAdmin):
+    list_display = ('phone', 'game', 'wallet_points', 'created_at')
+    search_fields = ('phone',)
+    list_filter = ('game',)
+
