@@ -70,7 +70,6 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     "rest_framework.authtoken",
     'ads',
-    'import_export',
 ]
 
 MIDDLEWARE = [
@@ -120,12 +119,29 @@ WSGI_APPLICATION = 'vasnet_backend.wsgi.application'
 #     raise Exception("DATABASE_URL is not set. Please add it in Railway Variables.")
 
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+if os.getenv("DB_HOST"):
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.mysql",
+            "NAME": os.getenv("DB_NAME"),
+            "USER": os.getenv("DB_USER"),
+            "PASSWORD": os.getenv("DB_PASSWORD"),
+            "HOST": os.getenv("DB_HOST"),
+            "PORT": os.getenv("DB_PORT", "3306"),
+            "OPTIONS": {
+                "charset": "utf8mb4",
+                "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
+        }
     }
-}
+else:
+    # Local development fallback
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+        }
+    }
 
 
 # Password validation
@@ -152,7 +168,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'Africa/Lagos'
+TIME_ZONE = 'UTC'
 
 USE_I18N = True
 
@@ -291,8 +307,8 @@ DEFAULT_FROM_EMAIL = "info@vasnettechnologies.com"
 
 
 # Scienlab API Credentials
-SCIENLAB_USERNAME = os.getenv('SCIENLAB_USERNAME', '')
-SCIENLAB_PASSWORD = os.getenv('SCIENLAB_PASSWORD', '')
+SCIENLAB_USERNAME = "chidoziechijiok1@gmail.com"
+SCIENLAB_PASSWORD = "eFmLtv1n4sXspiZ4IcaoV5RDTMQJaXKX"
 SCIENLAB_TOKEN_URL = "https://telco-mtnng.scienlabs.com/api/get_token"
 SCIENLAB_CG_REQUEST_URL = "https://telco-mtnng.scienlabs.com/api/MTNNG/cg_request"
 
