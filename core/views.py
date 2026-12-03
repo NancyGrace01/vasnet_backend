@@ -15,6 +15,7 @@ from rest_framework import viewsets, permissions, generics, status, mixins
 from rest_framework.decorators import action, api_view, permission_classes, authentication_classes
 from rest_framework.response import Response
 from core.models import *
+from core.models import WebhookEvent
 from django.db.models import Sum, Q, F, Value, IntegerField
 from .serializers import *
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -121,6 +122,72 @@ def normalize_bbc_phone(msisdn):
     if msisdn and msisdn.startswith("234"):
         return "0" + msisdn[3:]
     return msisdn
+
+
+def record_webhook_event(channel, payload, outcome='received'):
+    """
+    Fix 5 — write a raw audit row for every webhook delivery, BEFORE any
+    validation, so dropped/unknown events can be reconciled later.
+    Never raises: audit failure must not break webhook processing.
+    """
+    from core.models import WebhookEvent
+    try:
+        return WebhookEvent.objects.create(channel=channel, payload=payload, outcome=outcome)
+    except Exception as e:
+        print(f"WEBHOOK EVENT WRITE ERROR ({channel}): {e}")
+        return None
+
+
+def finish_webhook_event(event, outcome):
+    """Mark a raw audit row as processed with the given outcome."""
+    if event is None:
+        return
+    try:
+        event.processed_at = timezone.now()
+        event.outcome = outcome
+        event.save(update_fields=['processed_at', 'outcome'])
+    except Exception as e:
+        print(f"WEBHOOK EVENT UPDATE ERROR: {e}")
+
+
+def deactivate_and_clear_cancelled(user):
+    """
+    Fix 2 — a new successful charge is a (re)subscription. Deactivate the
+    user's old subscription rows, clear is_cancelled, and return so the
+    caller can record the new period normally.
+    """
+    Subscription.objects.filter(user=user).update(
+        is_active=False,
+        is_cancelled=False,
+    )
+
+
+def bbc_recorded_charge(user, now, window_hours=48):
+    """
+    Fix 3 — check whether BBC actually recorded the charge, instead of
+    trusting a time window. BBC is authoritative for MTN billing, so an
+    alternate channel (Evina/mFilterIt) may only defer when:
+      1. a BBC success webhook event exists for this phone in the window, AND
+      2. the user currently holds an active, unexpired subscription
+         (i.e. the charge was recorded, not dropped by a guard).
+    If either is missing, the alternate channel must record the charge.
+    """
+    phone = user.phone or ''
+    phone234 = phone if phone.startswith('234') else '234' + phone.lstrip('0')
+    has_bbc_event = WebhookEvent.objects.filter(
+        channel='BBC',
+        outcome='success',
+        received_at__gte=now - timedelta(hours=window_hours),
+        payload__callingParty__in=[phone234, phone],
+    ).exists()
+    if not has_bbc_event:
+        return False
+    has_active_sub = Subscription.objects.filter(
+        user=user,
+        is_active=True,
+        expires_at__gt=now,
+    ).exists()
+    return has_active_sub
 
 
 User = get_user_model()
@@ -1471,6 +1538,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
             # CANCELLATION CHECK
             # User is actively paying via Paystack = intentional resubscription
             # Reset cancelled flag if they previously cancelled
+            # (Fix 2 — handled by deactivate_and_clear_cancelled below)
             # ----------------------------------------
             last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
             if last_sub and last_sub.is_cancelled:
@@ -1481,7 +1549,19 @@ class SubscriptionViewSet(viewsets.ViewSet):
             # ----------------------------------------
             rp_added = int(amount_naira * 10)
 
-            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+            # Fix 4 — idempotency: if this reference was already processed
+            # (by the webhook or a prior verify call), do not create again
+            if reference and Subscription.objects.filter(payment_reference=reference).exists():
+                existing = Subscription.objects.filter(payment_reference=reference).first()
+                print(f"PAYSTACK VERIFY DUPLICATE: ref={reference}, sub_id={existing.id}")
+                success_url = (
+                    f"{frontend}/subscription/verify-success"
+                    f"?status=success&amount={amount_naira}&rp={rp_added}&plan={plan}&duplicate=1"
+                )
+                return redirect(success_url)
+
+            # Fix 2 — treat Paystack payment as (re)subscription: clear cancelled flags
+            deactivate_and_clear_cancelled(user)
 
             now = timezone.now()
             if plan == "daily":
@@ -1497,7 +1577,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 amount=int(amount_naira),
                 is_active=True,
                 is_cancelled=False,  # ← always False on fresh Paystack payment
-                expires_at=expires_at
+                expires_at=expires_at,
+                channel='Paystack',
+                payment_reference=reference or None,
             )
             print(f"PAYSTACK SUB CREATED: id={sub.id}, active={sub.is_active}, expires={sub.expires_at}")
 
@@ -1507,6 +1589,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
+                amount=amount_naira,
                 difficulty=f"Subscription Top-up ({plan.title()})",
                 created_at=timezone.now(),
             )
@@ -1537,28 +1620,136 @@ class SubscriptionViewSet(viewsets.ViewSet):
         
         
 @csrf_exempt
-@permission_classes([AllowAny])
-@authentication_classes([])
-@api_view(["POST"])
 def paystack_webhook(request):
-    payload = request.body
+    """
+    Fix 4 — full Paystack webhook implementation.
+    On charge.success, creates the Subscription and credits the wallet using
+    reference/amount/metadata, idempotent on the payment reference so a
+    duplicate event (or the browser verify_payment callback) never
+    double-creates.
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "Method not allowed"}, status=405)
+
+    try:
+        payload = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        record_webhook_event('Paystack', {"_raw": request.body.decode('utf-8', errors='replace')[:2000]}, outcome='invalid_json')
+        return JsonResponse({"error": "Invalid JSON"}, status=400)
+
+    event_row = record_webhook_event('Paystack', payload)
+
     signature = request.headers.get("X-Paystack-Signature")
+    secret = (settings.PAYSTACK_SECRET_KEY or '').encode()
+    if not secret:
+        finish_webhook_event(event_row, 'missing_secret')
+        return JsonResponse({"status": "ignored"}, status=200)
+    computed = hmac.new(secret, request.body, hashlib.sha512).hexdigest()
+    if not hmac.compare_digest(computed, str(signature or '')):
+        finish_webhook_event(event_row, 'invalid_signature')
+        return JsonResponse({"status": "ignored"}, status=400)
 
-    secret = settings.PAYSTACK_SECRET_KEY.encode()
-    computed = hmac.new(secret, payload, hashlib.sha512).hexdigest()
+    event_type = payload.get("event")
+    data = payload.get("data", {}) or {}
 
-    if computed != signature:
-        return Response(status=400)
+    if event_type != "charge.success":
+        finish_webhook_event(event_row, f'ignored_{event_type or "unknown"}')
+        return JsonResponse({"status": "ignored"}, status=200)
 
-    event = json.loads(payload)
+    reference = data.get("reference")
+    if not reference:
+        finish_webhook_event(event_row, 'missing_reference')
+        return JsonResponse({"status": "ignored", "reason": "missing reference"}, status=200)
 
-    if event["event"] == "charge.success":
-        data = event["data"]
-        reference = data["reference"]
-        amount = data["amount"] / 100
-        # ✅ handle successful payment
+    # Idempotency — a Subscription with this reference must only ever exist once
+    if Subscription.objects.filter(payment_reference=reference).exists():
+        finish_webhook_event(event_row, 'duplicate_ignored')
+        return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
-    return Response(status=200)
+    amount_naira = int(data.get("amount", 0)) / 100
+    metadata = data.get("metadata", {}) or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+
+    user_id = metadata.get("user_id")
+    plan = metadata.get("plan") or "daily"
+    game_meta = metadata.get("game") or ""
+
+    user = User.objects.filter(id=user_id).first() if user_id else None
+
+    # Fall back to the email Paystack charged, then the user's current game
+    if not user:
+        email = data.get("customer", {}).get("email")
+        user = User.objects.filter(email__iexact=email).first() if email else None
+    if not user:
+        finish_webhook_event(event_row, 'user_not_found')
+        return JsonResponse({"status": "ignored", "reason": "user not found"}, status=200)
+
+    game_obj = None
+    if game_meta:
+        norm = re.sub(r"[^a-z0-9]", "", str(game_meta).lower().strip())
+        alias = GAME_ALIASES.get(norm, game_meta)
+        game_obj = (
+            Game.objects.filter(name__iexact=game_meta).first()
+            or Game.objects.filter(name__iexact=alias).first()
+        )
+    if not game_obj:
+        game_obj = user.current_game or Game.objects.first()
+
+    if not game_obj:
+        finish_webhook_event(event_row, 'game_not_found')
+        return JsonResponse({"status": "ignored", "reason": "game not found"}, status=200)
+
+    if plan not in ("daily", "weekly", "monthly"):
+        plan = "daily"
+
+    rp_added = int(amount_naira * 10)
+    now = timezone.now()
+    if plan == "daily":
+        expires_at = now + timedelta(hours=24)
+    elif plan == "weekly":
+        expires_at = now + timedelta(days=7)
+    else:
+        expires_at = now + timedelta(days=30)
+
+    # Fix 2 — successful payment is a (re)subscription: clear cancelled flags
+    deactivate_and_clear_cancelled(user)
+
+    Subscription.objects.create(
+        user=user,
+        plan_type=plan,
+        amount=int(amount_naira),
+        is_active=True,
+        is_cancelled=False,
+        expires_at=expires_at,
+        channel='Paystack',
+        payment_reference=reference,
+    )
+
+    # Credit wallet
+    user.wallet_points += rp_added
+    user.save(update_fields=["wallet_points"])
+
+    Transaction.objects.create(
+        user=user,
+        game=game_obj.name.lower().replace(' ', ''),
+        amount=amount_naira,
+        score=rp_added,
+        difficulty=f"Paystack Subscription Top-up ({plan.title()})",
+        created_at=now,
+        metadata={"paystack_reference": reference},
+    )
+
+    RewardHistory.objects.create(
+        user=user,
+        description=f"Paystack top-up ({plan.title()} plan - ₦{amount_naira:,.0f})",
+        points_earned=rp_added,
+        points_spent=0,
+        balance_after=user.wallet_points,
+    )
+
+    finish_webhook_event(event_row, 'success')
+    return JsonResponse({"status": "success"}, status=200)
 
 
 @csrf_exempt
@@ -1571,9 +1762,13 @@ def bbc_datasync_webhook(request):
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
 
+    # Fix 5 — audit every delivery before any validation
+    event_row = record_webhook_event('BBC', payload)
+
     # 1. Verify successful charge
     if payload.get("resultCode") != "0" or payload.get("result") != "Success":
         print(f"BBC NON-SUCCESS: resultCode={payload.get('resultCode')}, result={payload.get('result')}, operationId={payload.get('operationId')}, phone={payload.get('callingParty')}")
+        finish_webhook_event(event_row, 'non_success')
         return JsonResponse({"status": "ignored", "reason": "Charge not successful"}, status=200)
 
     # 2. Extract Data
@@ -1581,6 +1776,7 @@ def bbc_datasync_webhook(request):
     raw_plan_id = payload.get("appliedPlan", "")
 
     if not bbc_phone or not raw_plan_id:
+        finish_webhook_event(event_row, 'missing_params')
         return JsonResponse({"error": "Missing required parameters"}, status=400)
     
     
@@ -1645,8 +1841,9 @@ def bbc_datasync_webhook(request):
         else:
             print(f"BBC UNSUBSCRIPTION: Unknown plan {raw_plan_id}")
 
+        finish_webhook_event(event_row, 'unsubscription_processed')
         return JsonResponse({"status": "unsubscription_processed"}, status=200)
-    
+
 
     # 3. Parse plan_id — handle fallback charge suffixes
     # Normal:   23410220000051598
@@ -1670,7 +1867,12 @@ def bbc_datasync_webhook(request):
     print(f"BBC WEBHOOK: phone={bbc_phone}, plan_id={raw_plan_id}, base={base_plan_id}, fallback_hours={fallback_hours}, plan_data={plan_data}")
 
     if not plan_data:
-        return JsonResponse({"error": "Unknown appliedPlan ID"}, status=400)
+        # Fix 6 — unknown appliedPlan is data, not an error. A 400 may make
+        # BBC stop retrying; store the raw event and return 200 so the map
+        # can be updated from real payloads later.
+        print(f"BBC UNKNOWN PLAN: appliedPlan={raw_plan_id}, phone={bbc_phone}")
+        finish_webhook_event(event_row, 'unknown_plan')
+        return JsonResponse({"status": "ignored", "reason": "Unknown appliedPlan ID"}, status=200)
 
     game_name = plan_data["game"]
     game_slug = plan_data["game_slug"]
@@ -1714,25 +1916,14 @@ def bbc_datasync_webhook(request):
     normalized_phone = normalize_bbc_phone(bbc_phone)
     game_obj = Game.objects.filter(name__iexact=game_name).first()
 
-    # 5. IDEMPOTENCY CHECK
+    # 5. IDEMPOTENCY CHECK — sequenceNo only (Fix 1)
     sequence_no = str(payload.get("sequenceNo", ""))
 
-    # Check by sequenceNo first — catches delayed/duplicate webhooks regardless of user state
     if sequence_no and Transaction.objects.filter(
         metadata__bbc_sequence_no=sequence_no
     ).exists():
         print(f"BBC DUPLICATE IGNORED: sequenceNo={sequence_no} already processed")
-        return JsonResponse({"status": "duplicate_ignored"}, status=200)
-
-    # Also check if user already has an active non-expired subscription
-    existing_active = Subscription.objects.filter(
-        user__phone=normalized_phone,
-        user__current_game=game_obj,
-        is_active=True,
-        expires_at__gt=timezone.now()
-    ).first()
-    if existing_active:
-        print(f"BBC DUPLICATE IGNORED: {normalized_phone} already has an active {plan_type} sub for {game_name} expiring at {existing_active.expires_at}")
+        finish_webhook_event(event_row, 'duplicate_ignored')
         return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
     # 6. Find or create user
@@ -1754,24 +1945,11 @@ def bbc_datasync_webhook(request):
             created_at=timezone.now(),
         )
 
-    # 7. ✅ CANCELLATION CHECK — don't resurrect a cancelled subscription
-    # Check if user cancelled AFTER their last subscription was created
-    last_sub = Subscription.objects.filter(
-        user=user
-    ).order_by('-created_at').first()
-
-    if last_sub and last_sub.is_cancelled:
-        print(f"BBC WEBHOOK IGNORED: {normalized_phone} has cancelled their subscription for {game_name}. Skipping renewal.")
-        return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
-
-    # 8. Deactivate old subscriptions and create new one
-    Subscription.objects.filter(
-        user=user, is_active=True
-    ).update(
-        is_cancelled=True,
-        is_active=False,
-        cancelled_at=timezone.now()
-    )
+    # 7. Fix 1 — the active-subscription guard is REMOVED. A successful charge
+    # (renewal, early renewal, or fallback partial charge) must always be
+    # recorded. Fix 2 — a charge for a previously cancelled user is a
+    # resubscription: deactivate old rows and clear is_cancelled.
+    deactivate_and_clear_cancelled(user)
 
     now = timezone.now()
     validity_days = int(payload.get("validityDays", 1))
@@ -1795,7 +1973,8 @@ def bbc_datasync_webhook(request):
         expires_at=expires_at,
         operation_id=operation_id,
         bearer_id=payload.get("bearerId", ""),
-        ren_flag=payload.get("renFlag", "")
+        ren_flag=payload.get("renFlag", ""),
+        channel='BBC',
     )
 
     # 9. Credit wallet
@@ -1804,6 +1983,8 @@ def bbc_datasync_webhook(request):
 
     Transaction.objects.create(
         user=user,
+        game=game_slug,
+        amount=amount_naira,
         score=rp_added,
         difficulty=f"BBC Airtime Top-up ({plan_type.title()})",
         created_at=timezone.now(),
@@ -1872,6 +2053,7 @@ def bbc_datasync_webhook(request):
     sub_type = "NEW" if operation_id == "SN" else "RENEWAL"
     bearer = payload.get("bearerId", "")
     print(f"BBC SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, operationId={operation_id} ({sub_type}), bearer={bearer}")
+    finish_webhook_event(event_row, 'success')
     return JsonResponse({"status": "success"}, status=200)
 
 
@@ -1885,6 +2067,9 @@ def bbc_mo_sms_webhook(request):
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
 
+    # Fix 5 — audit every MO SMS delivery
+    event_row = record_webhook_event('SMS', payload)
+
     bbc_phone = payload.get("senderAddress", payload.get("callingParty", ""))
     message = payload.get("message", payload.get("keyword", "")).strip().upper()
     
@@ -1896,8 +2081,9 @@ def bbc_mo_sms_webhook(request):
         for user in users:
             Subscription.objects.filter(
                 user=user, is_active=True
-            ).update(is_active=False, is_cancelled=True)  # ← add is_cancelled=True
+            ).update(is_active=False, is_cancelled=True)
         print(f"USSD CANCELLATION: {normalized_phone} cancelled via *305#")
+        finish_webhook_event(event_row, 'stop')
         return JsonResponse({"status": "unsubscribed"}, status=200)
 
     # FLOW 2: SUBSCRIPTION KEYWORDS
@@ -2010,6 +2196,9 @@ def evina_datasync_webhook(request):
         payload = json.loads(request.body)
         print(f"EVINA DATASYNC PAYLOAD: {payload}")
         print(f"EVINA DATASYNC HEADERS: method={request.method}, {dict(request.headers)}")
+
+        # Fix 5 — audit every delivery before any validation
+        event_row = record_webhook_event('Evina', payload)
         
         msisdn      = payload.get('msisdn', '')
         activation  = str(payload.get('activation', '0'))
@@ -2024,12 +2213,14 @@ def evina_datasync_webhook(request):
 
         if activation != '1':
             print(f"EVINA IGNORED: activation={activation}, description={description}, trxId={trx_id}, trfsrc={trfsrc_used}")
+            finish_webhook_event(event_row, f'non_success_{activation}')
             return JsonResponse({"status": "ignored", "reason": description}, status=200)
 
         # Resolve game and plan from productID
         plan_info = BBC_PLAN_MAP.get(product_id)
         if not plan_info:
             print(f"EVINA: Unknown productID: {product_id}")
+            finish_webhook_event(event_row, 'unknown_product')
             return JsonResponse({"status": "unknown_product"}, status=200)
 
         game_name    = plan_info["game"]
@@ -2042,11 +2233,13 @@ def evina_datasync_webhook(request):
 
         if not game_obj:
             print(f"EVINA: Game not found in DB: {game_name}")
+            finish_webhook_event(event_row, 'game_not_found')
             return JsonResponse({"status": "received"}, status=200)
 
         # Idempotency check by trxId
         if Transaction.objects.filter(metadata__evina_trx_id=trx_id).exists():
             print(f"EVINA DUPLICATE IGNORED: trxId={trx_id}")
+            finish_webhook_event(event_row, 'duplicate_ignored')
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
         # Find or create user
@@ -2095,14 +2288,11 @@ def evina_datasync_webhook(request):
             )
 
         # ── BBC duplicate check ──
-        # BBC and Evina both fire for the same subscription — prevent double
-        # crediting. Widened to a 48h window (not same-calendar-day) since BBC's
-        # confirmation can land on either side of a midnight boundary.
-        already_bbc = Transaction.objects.filter(
-            user=user,
-            difficulty__icontains="BBC Airtime Top-up",
-            created_at__gte=now - timedelta(hours=48),
-        ).exists()
+        # Fix 3 — check whether BBC actually recorded the charge (by looking
+        # for a BBC WebhookEvent with outcome='success' for this phone in the
+        # last 48h AND an active subscription), not just a time window.
+        now = timezone.now()
+        already_bbc = bbc_recorded_charge(user, now, window_hours=48)
 
         billing_recorded = False
 
@@ -2116,19 +2306,14 @@ def evina_datasync_webhook(request):
             Transaction.objects.create(
                 user=user,
                 score=0,
+                amount=0,
                 difficulty=f"Evina MTN Top-up ({plan_type.title()})",
                 created_at=now,
                 metadata={"evina_trx_id": trx_id, "deferred_to_bbc": True},
             )
         else:
-            # ── Cancellation check ──
-            last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
-            if last_sub and last_sub.is_cancelled:
-                print(f"EVINA WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
-                return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
-
-            # Deactivate old subscriptions and create new one
-            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+            # Fix 2 — treat new charge as (re)subscription: clear cancelled flag
+            deactivate_and_clear_cancelled(user)
 
             expires_at = now + (
                 timedelta(hours=24) if plan_type == "daily" else
@@ -2143,6 +2328,7 @@ def evina_datasync_webhook(request):
                 is_active=True,
                 is_cancelled=False,
                 expires_at=expires_at,
+                channel='Evina',
             )
 
             # Credit wallet
@@ -2152,6 +2338,7 @@ def evina_datasync_webhook(request):
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
+                amount=amount_naira,
                 difficulty=f"Evina MTN Top-up ({plan_type.title()})",
                 created_at=now,
                 metadata={"evina_trx_id": trx_id},
@@ -2236,6 +2423,7 @@ def evina_datasync_webhook(request):
             traceback.print_exc()
 
         print(f"EVINA SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        finish_webhook_event(event_row, 'success')
         return JsonResponse({"status": "success"}, status=200)
 
     except Exception as e:
@@ -2722,7 +2910,11 @@ def scienlab_datasync_webhook(request):
             payload = json.loads(raw_body)
         except json.JSONDecodeError:
             print(f"SCIENLAB NON-JSON BODY: {raw_body}")
+            record_webhook_event('Scienlab', {"_raw": raw_body[:2000]}, outcome='invalid_json')
             return JsonResponse({"status": "received"}, status=200)
+
+        # Fix 5 — audit every delivery before any validation
+        event_row = record_webhook_event('Scienlab', payload)
 
         # ── Extract fields (adjust keys once first real payload is seen) ──
         # Common patterns across telco APIs:
@@ -2733,7 +2925,7 @@ def scienlab_datasync_webhook(request):
             payload.get("subscriber") or
             payload.get("phone")
         )
-        status = (
+        status_val = (
             payload.get("status") or
             payload.get("resultCode") or
             payload.get("result") or
@@ -2752,16 +2944,18 @@ def scienlab_datasync_webhook(request):
             "daily"
         )
 
-        print(f"SCIENLAB EXTRACTED: msisdn={msisdn}, status={status}, service_id={service_id}, plan={plan_type_raw}")
+        print(f"SCIENLAB EXTRACTED: msisdn={msisdn}, status={status_val}, service_id={service_id}, plan={plan_type_raw}")
 
         # ── Only process successful subscriptions ──
         success_values = ["success", "active", "0", "00", "successful", "1"]
-        if str(status).lower() not in success_values:
-            print(f"SCIENLAB: Ignoring non-success status: {status}")
+        if str(status_val).lower() not in success_values:
+            print(f"SCIENLAB: Ignoring non-success status: {status_val}")
+            finish_webhook_event(event_row, f'non_success_{status_val}')
             return JsonResponse({"status": "ignored"}, status=200)
 
         if not msisdn:
             print("SCIENLAB: No MSISDN in payload")
+            finish_webhook_event(event_row, 'missing_msisdn')
             return JsonResponse({"status": "received"}, status=200)
 
         # ── Normalize plan type ──
@@ -2784,6 +2978,7 @@ def scienlab_datasync_webhook(request):
 
         if not game_name:
             print(f"SCIENLAB: Unknown service_id: {service_id}")
+            finish_webhook_event(event_row, 'unknown_service_id')
             return JsonResponse({"status": "received"}, status=200)
 
         # ── Normalize phone ──
@@ -2792,6 +2987,7 @@ def scienlab_datasync_webhook(request):
 
         if not game_obj:
             print(f"SCIENLAB: Game not found: {game_name}")
+            finish_webhook_event(event_row, 'game_not_found')
             return JsonResponse({"status": "received"}, status=200)
 
         # ── Idempotency check ──
@@ -2805,6 +3001,7 @@ def scienlab_datasync_webhook(request):
 
         if recent_sub:
             print(f"SCIENLAB DUPLICATE IGNORED: {normalized_phone} already has {plan_type} sub for {game_name}")
+            finish_webhook_event(event_row, 'duplicate_ignored')
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
         # ── Find or create user ──
@@ -2833,18 +3030,13 @@ def scienlab_datasync_webhook(request):
                 balance_after=user.wallet_points,
             )
 
-        # ── Cancellation check ──
-        last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
-        if last_sub and last_sub.is_cancelled:
-            print(f"SCIENLAB WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
-            return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
+        # Fix 2 — treat new charge as (re)subscription: clear cancelled flag
+        deactivate_and_clear_cancelled(user)
 
         # ── Create subscription ──
         amount_map = {"daily": 100, "weekly": 200, "monthly": 500}
         amount_naira = amount_map.get(plan_type, 100)
         rp_added = amount_naira * 10
-
-        Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
 
         now = timezone.now()
         if plan_type == "daily":
@@ -2860,7 +3052,8 @@ def scienlab_datasync_webhook(request):
             amount=amount_naira,
             is_active=True,
             is_cancelled=False,
-            expires_at=expires_at
+            expires_at=expires_at,
+            channel='Scienlab',
         )
 
         user.wallet_points += rp_added
@@ -2869,6 +3062,7 @@ def scienlab_datasync_webhook(request):
         Transaction.objects.create(
             user=user,
             score=rp_added,
+            amount=amount_naira,
             difficulty=f"Scienlab MTN Top-up ({plan_type.title()})",
             created_at=timezone.now(),
         )
@@ -2882,6 +3076,7 @@ def scienlab_datasync_webhook(request):
         )
 
         print(f"SCIENLAB SUCCESS: {normalized_phone} subscribed to {game_name} ({plan_type})")
+        finish_webhook_event(event_row, 'success')
         return JsonResponse({"status": "success"}, status=200)
 
     except Exception as e:
@@ -3026,6 +3221,9 @@ def mfilterit_datasync(request, game_slug):
 
         print(f"MFILTERIT DATASYNC PAYLOAD ({request.method}): {payload}")
 
+        # Fix 5 — audit every delivery before any validation
+        event_row = record_webhook_event('mFilterIt', payload)
+
         msisdn      = payload.get('msisdn', '')
         activation  = str(payload.get('activation', '0'))
         description = payload.get('description', '')
@@ -3040,12 +3238,14 @@ def mfilterit_datasync(request, game_slug):
         # Only process successful activations
         if activation != '1':
             print(f"MFILTERIT IGNORED: activation={activation}, description={description}, trxId={trx_id}, trfsrc={trfsrc_used}")
+            finish_webhook_event(event_row, f'non_success_{activation}')
             return JsonResponse({"status": "ignored", "reason": description}, status=200)
 
         # Resolve game and plan from productID
         plan_info = BBC_PLAN_MAP.get(product_id)
         if not plan_info:
             print(f"MFILTERIT: Unknown productID: {product_id}")
+            finish_webhook_event(event_row, 'unknown_product')
             return JsonResponse({"status": "unknown_product"}, status=200)
 
         game_name    = plan_info["game"]
@@ -3105,19 +3305,12 @@ def mfilterit_datasync(request, game_slug):
 
         if already_processed:
             print(f"MFILTERIT DATASYNC: Already processed via success redirect for {normalized_phone}")
+            finish_webhook_event(event_row, 'duplicate_ignored')
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
-        # Cross-channel guard — BBC's datasync webhook is the authoritative billing
-        # source and fires for the same conversions mFilterIt does. If BBC already
-        # recorded a real charge for this user+game recently, don't record revenue
-        # again here — but still continue on to fire postback below, since
-        # publishers get credited for the conversion regardless of which channel
-        # ended up recording the money.
-        recent_bbc_charge = Transaction.objects.filter(
-            user=user,
-            difficulty__icontains="BBC Airtime Top-up",
-            created_at__gte=now - timedelta(hours=48),
-        ).exists()
+        # Fix 3 — cross-channel guard: check whether BBC actually recorded the
+        # charge (by WebhookEvent lookup), not just a time window.
+        recent_bbc_charge = bbc_recorded_charge(user, now, window_hours=48)
 
         billing_recorded = False
 
@@ -3142,19 +3335,14 @@ def mfilterit_datasync(request, game_slug):
             Transaction.objects.create(
                 user=user,
                 score=0,
+                amount=0,
                 difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
                 created_at=now,
                 metadata={"mfilterit_trx_id": trx_id, "deferred_to_bbc": True},
             )
         else:
-            # ── Cancellation check ──
-            last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
-            if last_sub and last_sub.is_cancelled:
-                print(f"MFILTERIT WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
-                return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
-
-            # Deactivate any existing subscription and create new one
-            Subscription.objects.filter(user=user, is_active=True).update(is_active=False)
+            # Fix 2 — treat new charge as (re)subscription: clear cancelled flag
+            deactivate_and_clear_cancelled(user)
 
             expires_at = now + (
                 timedelta(hours=24) if plan_type == "daily" else
@@ -3169,6 +3357,7 @@ def mfilterit_datasync(request, game_slug):
                 is_active=True,
                 is_cancelled=False,
                 expires_at=expires_at,
+                channel='mFilterIt',
             )
 
             # Credit wallet
@@ -3178,6 +3367,7 @@ def mfilterit_datasync(request, game_slug):
             Transaction.objects.create(
                 user=user,
                 score=rp_added,
+                amount=amount_naira,
                 difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
                 created_at=now,
                 metadata={"mfilterit_trx_id": trx_id},
@@ -3256,6 +3446,7 @@ def mfilterit_datasync(request, game_slug):
             traceback.print_exc()
 
         print(f"MFILTERIT SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        finish_webhook_event(event_row, 'success')
         return JsonResponse({"status": "success"}, status=200)
 
     except Exception as e:
@@ -3401,16 +3592,9 @@ def mfilterit_success(request, game_slug):
                     created_at__date=now.date()
                 ).exists()
 
-                # Cross-channel guard — BBC's datasync webhook is the authoritative
-                # billing source and fires for the same conversions mFilterIt does.
-                # If BBC already recorded a real charge for this user+game recently,
-                # don't record revenue again here. Window is 48h (not same-calendar-
-                # day) since BBC's confirmation can land on either side of midnight.
-                recent_bbc_charge = Transaction.objects.filter(
-                    user=user,
-                    difficulty__icontains="BBC Airtime Top-up",
-                    created_at__gte=now - timedelta(hours=48),
-                ).exists()
+                # Fix 3 — cross-channel guard: check whether BBC actually recorded
+                # the charge (by WebhookEvent lookup), not just a time window.
+                recent_bbc_charge = bbc_recorded_charge(user, now, window_hours=48)
 
                 billing_recorded = False
 
@@ -3422,61 +3606,54 @@ def mfilterit_success(request, game_slug):
                     Transaction.objects.create(
                         user=user,
                         score=0,
+                        amount=0,
                         difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
                         created_at=now,
                         metadata={"mfilterit_product_id": product_id, "deferred_to_bbc": True},
                     )
                 else:
-                    # Cancellation check
-                    last_sub = Subscription.objects.filter(
-                        user=user
-                    ).order_by('-created_at').first()
+                    # Fix 2 — treat new charge as (re)subscription: clear cancelled flag
+                    deactivate_and_clear_cancelled(user)
 
-                    if last_sub and last_sub.is_cancelled:
-                        print(f"MFILTERIT SUCCESS IGNORED: {normalized_phone} cancelled subscription")
-                    else:
-                        # Deactivate old subscriptions
-                        Subscription.objects.filter(
-                            user=user, is_active=True
-                        ).update(is_active=False)
+                    expires_at = now + (
+                        timedelta(hours=24) if plan_type == "daily" else
+                        timedelta(days=7)   if plan_type == "weekly" else
+                        timedelta(days=30)
+                    )
 
-                        expires_at = now + (
-                            timedelta(hours=24) if plan_type == "daily" else
-                            timedelta(days=7)   if plan_type == "weekly" else
-                            timedelta(days=30)
-                        )
+                    Subscription.objects.create(
+                        user=user,
+                        plan_type=plan_type,
+                        amount=amount_naira,
+                        is_active=True,
+                        is_cancelled=False,
+                        expires_at=expires_at,
+                        channel='mFilterIt',
+                    )
 
-                        Subscription.objects.create(
-                            user=user,
-                            plan_type=plan_type,
-                            amount=amount_naira,
-                            is_active=True,
-                            is_cancelled=False,
-                            expires_at=expires_at,
-                        )
+                    # Credit wallet
+                    user.wallet_points += rp_added
+                    user.save(update_fields=["wallet_points"])
 
-                        # Credit wallet
-                        user.wallet_points += rp_added
-                        user.save(update_fields=["wallet_points"])
+                    Transaction.objects.create(
+                        user=user,
+                        score=rp_added,
+                        amount=amount_naira,
+                        difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
+                        created_at=now,
+                        metadata={"mfilterit_product_id": product_id}
+                    )
 
-                        Transaction.objects.create(
-                            user=user,
-                            score=rp_added,
-                            difficulty=f"mFilterIt MTN Top-up ({plan_type.title()})",
-                            created_at=now,
-                            metadata={"mfilterit_product_id": product_id}
-                        )
+                    RewardHistory.objects.create(
+                        user=user,
+                        description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                        points_earned=rp_added,
+                        points_spent=0,
+                        balance_after=user.wallet_points,
+                    )
 
-                        RewardHistory.objects.create(
-                            user=user,
-                            description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
-                            points_earned=rp_added,
-                            points_spent=0,
-                            balance_after=user.wallet_points,
-                        )
-
-                        billing_recorded = True
-                        print(f"MFILTERIT SUCCESS PROCESSED: {normalized_phone} → {game_slug} ({plan_type}), +{rp_added}pts")
+                    billing_recorded = True
+                    print(f"MFILTERIT SUCCESS PROCESSED: {normalized_phone} → {game_slug} ({plan_type}), +{rp_added}pts")
 
                 # ── Fire postback — independent of the billing/dedup outcome above.
                 # Publishers get credited for the conversion whether it's a free

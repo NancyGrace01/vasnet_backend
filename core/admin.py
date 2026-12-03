@@ -74,3 +74,11 @@ class PendingBBCPaymentAdmin(admin.ModelAdmin):
     search_fields = ('phone',)
     list_filter = ('game',)
 
+
+@admin.register(WebhookEvent)
+class WebhookEventAdmin(admin.ModelAdmin):
+    list_display = ('id', 'channel', 'outcome', 'received_at', 'processed_at')
+    list_filter = ('channel', 'outcome')
+    readonly_fields = ('received_at',)
+
+

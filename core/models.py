@@ -212,6 +212,11 @@ class Subscription(models.Model):
     bearer_id    = models.CharField(max_length=50, blank=True, null=True)
     ren_flag     = models.CharField(max_length=1, blank=True, null=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    # Channel that recorded this subscription (BBC, Evina, mFilterIt,
+    # Scienlab, Paystack, SMS) — used by analytics lifecycle/gateway splits.
+    channel      = models.CharField(max_length=20, blank=True, default='')
+    # Paystack payment reference — used for webhook/callback idempotency.
+    payment_reference = models.CharField(max_length=100, blank=True, null=True, unique=True)
 
     def __str__(self):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
@@ -297,7 +302,7 @@ class PendingBBCPayment(models.Model):
 
 # -----------------------------
 # 12. Unsubscription
-# -----------------------------    
+# -----------------------------        
 class UnsubscriptionEvent(models.Model):
     phone = models.CharField(max_length=20)
     game = models.ForeignKey(Game, on_delete=models.SET_NULL, null=True)
@@ -317,3 +322,35 @@ class UnsubscriptionEvent(models.Model):
 
 
 
+
+# -----------------------------
+# 13. WebhookEvent (raw-event audit)
+# -----------------------------
+class WebhookEvent(models.Model):
+    """
+    Raw record of every webhook delivery, written BEFORE any validation,
+    so dropped/unknown events can be reconciled against MTN's report.
+    """
+    CHANNELS = (
+        ('BBC', 'BBC (MTN datasync)'),
+        ('SMS', 'BBC MO SMS'),
+        ('Evina', 'Evina'),
+        ('mFilterIt', 'mFilterIt'),
+        ('Scienlab', 'Scienlab'),
+        ('Paystack', 'Paystack'),
+    )
+
+    channel = models.CharField(max_length=20, choices=CHANNELS)
+    payload = models.JSONField()
+    received_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(max_length=50, blank=True, default='received')
+
+    class Meta:
+        ordering = ['-received_at']
+        indexes = [
+            models.Index(fields=['channel', 'outcome']),
+        ]
+
+    def __str__(self):
+        return f"{self.channel} @ {self.received_at} -> {self.outcome}"

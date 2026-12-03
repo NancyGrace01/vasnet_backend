@@ -111,10 +111,21 @@ class AnalyticsKPIsView(APIView):
         )
 
         # ── New subscribers in range ──
-        new_user_ids = users.filter(
-            date_joined__date__gte=date_from,
-            date_joined__date__lte=date_to
-        ).values_list('id', flat=True)
+        # Fix 7 — count first-per-user Subscription rows in the date range, not
+        # User.date_joined. Users are created by ad redirects, free trials and
+        # web signups that may involve no charge, so date_joined over-counts.
+        from django.db.models import Min
+        # For each user, their first-ever Subscription's created_at date.
+        first_sub_dates = (
+            subs
+            .values('user')
+            .annotate(first_sub_date=Min('created_at__date'))
+        )
+        # Users whose first subscription falls in the date range
+        new_user_ids = [
+            row['user'] for row in first_sub_dates
+            if date_from <= row['first_sub_date'] <= date_to
+        ]
 
         new_subs    = subs_in_range.filter(user__in=new_user_ids)
         renewal_subs = subs_in_range.exclude(user__in=new_user_ids)
@@ -168,6 +179,8 @@ class AnalyticsKPIsView(APIView):
                 gateway_summary['BBC'] = gateway_summary.get('BBC', 0) + g['count']
             elif 'scienlab' in d_lower:
                 gateway_summary['Scienlab'] = gateway_summary.get('Scienlab', 0) + g['count']
+            elif 'paystack' in d_lower:
+                gateway_summary['Paystack'] = gateway_summary.get('Paystack', 0) + g['count']
 
         # ── Churn rate ──
         total_ever = users.count()
