@@ -2091,7 +2091,7 @@ def bbc_mo_sms_webhook(request):
         plan_details = BBC_KEYWORD_MAP[message]
         
         sp_id = "vasnet_sub"
-        raw_password = "O1fer88i1hEJ"
+        raw_password = os.getenv('BBC_SP_PASSWORD', '')
         timestamp = datetime.utcnow().strftime('%Y%m%d%H%M%S')
         sp_password = generate_bbc_auth_hash(sp_id, raw_password, timestamp)
 
@@ -2138,7 +2138,7 @@ def bbc_mo_sms_webhook(request):
         print(f"Handling wrong keyword: '{message}' from MSISDN: {bbc_phone}")
         
         sp_id = "vasnet_sms"
-        raw_password = "O1fer88i1hEJ"
+        raw_password = os.getenv('BBC_SP_PASSWORD', '')
         timestamp = datetime.utcnow().strftime('%Y%m%d%H%M%S')
         sp_password = generate_bbc_auth_hash(sp_id, raw_password, timestamp)
 
@@ -3514,8 +3514,12 @@ def mfilterit_success(request, game_slug):
             game_slug = actual_game_slug
             base_url = game_domains.get(game_slug, base_url)
 
+    # Fix 5 — audit every delivery before processing
+    event_row = record_webhook_event('mFilterIt', {**request.GET.dict(), '_method': request.method})
+
     if not msisdn:
         print(f"MFILTERIT SUCCESS: No MSISDN detected for {game_slug}, redirecting to register")
+        finish_webhook_event(event_row, 'skipped_no_msisdn')
         return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
 
     # Normalize phone
@@ -3526,6 +3530,7 @@ def mfilterit_success(request, game_slug):
     game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
 
     if not game_obj:
+        finish_webhook_event(event_row, 'skipped_unknown_game')
         return redirect(f"{base_url}/{game_slug}/register")
 
     # ── Now get_or_create under the CORRECT game ──
@@ -3722,6 +3727,7 @@ def mfilterit_success(request, game_slug):
     frontend_url = f"{base_url}/{game_slug}/register?token={access_token}&user_id={user.id}&fresh=true"
 
     print(f"MFILTERIT AUTO-LOGIN: {normalized_phone} → {game_slug}, user_id={user.id}, created={created}")
+    finish_webhook_event(event_row, 'success')
     return redirect(frontend_url)
 
 

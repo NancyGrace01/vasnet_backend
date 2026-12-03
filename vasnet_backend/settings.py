@@ -291,8 +291,8 @@ DEFAULT_FROM_EMAIL = "info@vasnettechnologies.com"
 
 
 # Scienlab API Credentials
-SCIENLAB_USERNAME = "chidoziechijiok1@gmail.com"
-SCIENLAB_PASSWORD = "eFmLtv1n4sXspiZ4IcaoV5RDTMQJaXKX"
+SCIENLAB_USERNAME = os.getenv('SCIENLAB_USERNAME', '')
+SCIENLAB_PASSWORD = os.getenv('SCIENLAB_PASSWORD', '')
 SCIENLAB_TOKEN_URL = "https://telco-mtnng.scienlabs.com/api/get_token"
 SCIENLAB_CG_REQUEST_URL = "https://telco-mtnng.scienlabs.com/api/MTNNG/cg_request"
 
