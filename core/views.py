@@ -1647,7 +1647,7 @@ def paystack_webhook(request):
     computed = hmac.new(secret, request.body, hashlib.sha512).hexdigest()
     if not hmac.compare_digest(computed, str(signature or '')):
         finish_webhook_event(event_row, 'invalid_signature')
-        return JsonResponse({"status": "ignored"}, status=400)
+        return JsonResponse({"status": "ignored"}, status=200)
 
     event_type = payload.get("event")
     data = payload.get("data", {}) or {}
@@ -1777,7 +1777,7 @@ def bbc_datasync_webhook(request):
 
     if not bbc_phone or not raw_plan_id:
         finish_webhook_event(event_row, 'missing_params')
-        return JsonResponse({"error": "Missing required parameters"}, status=400)
+        return JsonResponse({"status": "ignored", "reason": "Missing required parameters"}, status=200)
     
     
     # ── Unsubscription operationIds ──
