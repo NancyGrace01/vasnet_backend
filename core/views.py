@@ -1,4 +1,4 @@
-﻿import os, random
+import os, random
 import requests
 import urllib.parse
 import pandas as pd
@@ -2868,6 +2868,8 @@ def scienlab_datasync_webhook(request):
             expires_at=expires_at,
             channel="Scienlab",
         )
+
+        Transaction.objects.create(
             user=user,
             score=rp_added,
             difficulty=f"Scienlab MTN Top-up ({plan_type.title()})",
