@@ -1,4 +1,4 @@
-import os, random
+﻿import os, random
 import requests
 import urllib.parse
 import pandas as pd
@@ -35,7 +35,7 @@ from django.utils.decorators import method_decorator
 
 
 
-# 🔄 GAME NAME ALIASES (frontend → actual name in DB)
+# ðŸ”„ GAME NAME ALIASES (frontend â†’ actual name in DB)
 GAME_ALIASES = {
     "skillup": "SkillUp Naija",
     "skill-up": "SkillUp Naija",
@@ -46,7 +46,7 @@ GAME_ALIASES = {
 }
 
 
-# 🔄 BBC PRODUCT ID MAPPING
+# ðŸ”„ BBC PRODUCT ID MAPPING
 BBC_PLAN_MAP = {
     # Math Solve
     "23410220000051582": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "daily",   "amount": 100},
@@ -70,7 +70,7 @@ BBC_PLAN_MAP = {
 }
 
 
-# Fallback access duration (hours) → actual naira amount charged
+# Fallback access duration (hours) â†’ actual naira amount charged
 FALLBACK_DURATION_MAP = {
     "daily": {
         "18": 75,
@@ -96,7 +96,7 @@ FALLBACK_DURATION_MAP = {
 }
 
 
-# 🔄 BBC KEYWORD MAPPING (For SMS Subscriptions)
+# ðŸ”„ BBC KEYWORD MAPPING (For SMS Subscriptions)
 BBC_KEYWORD_MAP = {
     "MSD": {"serviceId": "234102200008629", "productId": "23410220000051582", "amount": 100},
     "MSW": {"serviceId": "234102200008629", "productId": "23410220000051583", "amount": 200},
@@ -261,7 +261,7 @@ def login(request):
             {
                 'message': 'Login successful.', 
                 'user': serializer.data,
-                'access': access_token  # 🟢 Send the token back to frontend!
+                'access': access_token  # ðŸŸ¢ Send the token back to frontend!
             },
             status=status.HTTP_200_OK
         )
@@ -352,7 +352,7 @@ def user_wallet(request, user_id):
     except User.DoesNotExist:
         return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
-    # 🪙 Return wallet points directly from User model
+    # ðŸª™ Return wallet points directly from User model
     return Response({
         "user_id": user.id,
         "wallet_points": user.wallet_points,
@@ -368,7 +368,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def toggle_active(self, request, pk=None):
         user = self.get_object()
-        # Ensure date_created exists — avoids NOT NULL constraint on some DBs where column has no default
+        # Ensure date_created exists â€” avoids NOT NULL constraint on some DBs where column has no default
         if not getattr(user, "date_created", None):
             user.date_created = timezone.now()
 
@@ -493,7 +493,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.select_related("game").all()
     serializer_class = CategorySerializer
 
-    # 🔁 Alias map stays to support slugs from user-end
+    # ðŸ” Alias map stays to support slugs from user-end
     def get_queryset(self):
         qs = super().get_queryset()
         game_param = self.request.query_params.get("game")
@@ -501,14 +501,14 @@ class CategoryViewSet(viewsets.ModelViewSet):
         if game_param:
             raw = game_param.strip().lower()
 
-            # 🔄 Map slugs → actual DB names
+            # ðŸ”„ Map slugs â†’ actual DB names
             game_name = GAME_ALIASES.get(raw, game_param)
 
-            # 1️⃣ If numeric → filter by game_id
+            # 1ï¸âƒ£ If numeric â†’ filter by game_id
             if game_name.isdigit():
                 qs = qs.filter(game_id=int(game_name))
 
-            # 2️⃣ Otherwise → filter by actual game name
+            # 2ï¸âƒ£ Otherwise â†’ filter by actual game name
             else:
                 qs = qs.filter(game__name__iexact=game_name)
 
@@ -525,7 +525,7 @@ class QuestionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         """
         Return queryset filtered by category / difficulty / game.
-        IMPORTANT: do NOT slice here — DRF detail lookup needs an unsliced queryset.
+        IMPORTANT: do NOT slice here â€” DRF detail lookup needs an unsliced queryset.
         """
         qs = Question.objects.select_related("category", "category__game").all()
 
@@ -574,14 +574,14 @@ class QuestionViewSet(viewsets.ModelViewSet):
             if not question_ids:
                 return Response([], status=status.HTTP_200_OK)
 
-            # Step 1 — randomly sample up to 50 unique questions
+            # Step 1 â€” randomly sample up to 50 unique questions
             pool_size = min(50, len(question_ids))
             pool_ids = random.sample(question_ids, pool_size)
 
-            # Step 2 — shuffle the pool to avoid predictable patterns
+            # Step 2 â€” shuffle the pool to avoid predictable patterns
             random.shuffle(pool_ids)
 
-            # Step 3 — take the first 10 questions
+            # Step 3 â€” take the first 10 questions
             final_ids = pool_ids[:10]
 
             questions = qs.filter(id__in=final_ids)
@@ -698,7 +698,7 @@ class UserViewSet(viewsets.ModelViewSet):
         queryset = User.objects.all()
 
         # -------------------------------
-        # 🔹 FILTER BY GAME (NEW)
+        # ðŸ”¹ FILTER BY GAME (NEW)
         # -------------------------------
         if game:
             if str(game).isdigit():
@@ -707,7 +707,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(current_game__name__iexact=game)
 
         # -------------------------------
-        # 🔹 PERIOD FILTERS
+        # ðŸ”¹ PERIOD FILTERS
         # -------------------------------
         if period == "weekly":
             one_week_ago = now - timedelta(days=7)
@@ -733,7 +733,7 @@ class UserViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-    # Helper — logs all reward activities
+    # Helper â€” logs all reward activities
     def log_reward(self, user, description, points_earned=0, points_spent=0):
         RewardHistory.objects.create(
             user=user,
@@ -769,13 +769,13 @@ class UserViewSet(viewsets.ModelViewSet):
             "total_points": user.total_points,
         })
 
-    # Add funds (₦ → Coins conversion)
+    # Add funds (â‚¦ â†’ Coins conversion)
     @action(detail=True, methods=['post'])
     def topup(self, request, pk=None):
         """
         Convert Naira to coins and credit wallet.
-        Conversion rate: ₦1 = 10 Coins.
-        Minimum top-up: ₦100.
+        Conversion rate: â‚¦1 = 10 Coins.
+        Minimum top-up: â‚¦100.
         Example body: {"amount": 500}
         """
         user = self.get_object()
@@ -787,7 +787,7 @@ class UserViewSet(viewsets.ModelViewSet):
             return Response({"error": "Invalid amount"}, status=status.HTTP_400_BAD_REQUEST)
 
         if amount < 100:
-            return Response({"error": "Minimum top-up amount is ₦100"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "Minimum top-up amount is â‚¦100"}, status=status.HTTP_400_BAD_REQUEST)
 
         coins_to_add = amount * 10
         user.wallet_points += coins_to_add
@@ -801,14 +801,14 @@ class UserViewSet(viewsets.ModelViewSet):
             created_at=timezone.now(),
         )
 
-        self.log_reward(user, f"Wallet Top-up (₦{amount})", points_earned=coins_to_add)
+        self.log_reward(user, f"Wallet Top-up (â‚¦{amount})", points_earned=coins_to_add)
 
         return Response({
             "message": f"Wallet credited with {coins_to_add} coins.",
             "wallet_points": user.wallet_points
         }, status=status.HTTP_200_OK)
 
-    # 🔻 Deduct coins when answering questions
+    # ðŸ”» Deduct coins when answering questions
     @action(detail=True, methods=['post'])
     def deduct_wallet(self, request, pk=None):
         """
@@ -909,7 +909,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 status=200
             )
 
-        # 6️⃣ Begin atomic block
+        # 6ï¸âƒ£ Begin atomic block
         try:
             with transaction.atomic():
 
@@ -949,7 +949,7 @@ class UserViewSet(viewsets.ModelViewSet):
 
 
                 # ------------------------------------
-                # 🟨 C) Create Transaction
+                # ðŸŸ¨ C) Create Transaction
                 # ------------------------------------
                 Transaction.objects.create(
                     user=user,
@@ -961,7 +961,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 )
 
                 # ------------------------------------
-                # 🟧 D) Log reward history
+                # ðŸŸ§ D) Log reward history
                 # ------------------------------------
                 self.log_reward(
                     user=user,
@@ -971,7 +971,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 )
 
         except Exception as e:
-            print("🔥 update_rewards error:", e)
+            print("ðŸ”¥ update_rewards error:", e)
             return Response({"error": "Failed to update rewards"}, status=500)
 
         return Response(
@@ -1049,7 +1049,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
         if game_param:
             raw = game_param.strip().lower()
 
-            # Map slug/alias → actual DB game name
+            # Map slug/alias â†’ actual DB game name
             game_name = GAME_ALIASES.get(raw, game_param)
 
             if game_name.isdigit():
@@ -1228,7 +1228,7 @@ class RewardHistoryViewSet(viewsets.ModelViewSet):
             game_name = GAME_ALIASES.get(raw, game_param)
 
             if game_name.isdigit():
-                # If numeric → filter using game_id
+                # If numeric â†’ filter using game_id
                 qs = qs.filter(game_id=int(game_name))
             else:
                 # Filter using game name
@@ -1275,7 +1275,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
                     status=500
                 )
 
-            paystack_amount = amount * 100  # naira → kobo
+            paystack_amount = amount * 100  # naira â†’ kobo
             callback_url = f"{settings.BACKEND_URL.rstrip('/')}/subscriptions/verify_payment/"
 
             payload = {
@@ -1295,7 +1295,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 "Content-Type": "application/json",
             }
 
-            print("🚀 Sending to Paystack:", payload)
+            print("ðŸš€ Sending to Paystack:", payload)
 
             response = requests.post(
                 "https://api.paystack.co/transaction/initialize",
@@ -1304,7 +1304,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 timeout=10
             )
 
-            print("🔹 Paystack response:", response.text)
+            print("ðŸ”¹ Paystack response:", response.text)
 
             data = response.json()
 
@@ -1318,7 +1318,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
         except Exception as e:
             import traceback
-            print("🔥 Initialize payment error:", e)
+            print("ðŸ”¥ Initialize payment error:", e)
             traceback.print_exc()
             return Response({"error": str(e)}, status=500)
 
@@ -1375,9 +1375,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
     def normalize_game(self, name: str) -> str:
         """
         Converts:
-            'SkillUp Naija' → 'skillup'
-            'GOAL FEST'    → 'goalfest'
-            'NaijaIQ'      → 'naijaiq'
+            'SkillUp Naija' â†’ 'skillup'
+            'GOAL FEST'    â†’ 'goalfest'
+            'NaijaIQ'      â†’ 'naijaiq'
         """
         if not name:
             return ""
@@ -1476,7 +1476,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
             # ----------------------------------------
             last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
             if last_sub and last_sub.is_cancelled:
-                print(f"PAYSTACK: {user.phone} resubscribing after cancellation — resetting cancelled flag")
+                print(f"PAYSTACK: {user.phone} resubscribing after cancellation â€” resetting cancelled flag")
 
             # ----------------------------------------
             # SUBSCRIPTION LOGIC
@@ -1498,8 +1498,9 @@ class SubscriptionViewSet(viewsets.ViewSet):
                 plan_type=plan,
                 amount=int(amount_naira),
                 is_active=True,
-                is_cancelled=False,  # ← always False on fresh Paystack payment
-                expires_at=expires_at
+                is_cancelled=False,  # â† always False on fresh Paystack payment
+                expires_at=expires_at,
+                channel="Paystack",
             )
             print(f"PAYSTACK SUB CREATED: id={sub.id}, active={sub.is_active}, expires={sub.expires_at}")
 
@@ -1515,7 +1516,7 @@ class SubscriptionViewSet(viewsets.ViewSet):
 
             RewardHistory.objects.create(
                 user=user,
-                description=f"Paystack top-up ({plan.title()} plan - ₦{amount_naira:,.0f})",
+                description=f"Paystack top-up ({plan.title()} plan - â‚¦{amount_naira:,.0f})",
                 points_earned=rp_added,
                 points_spent=0,
                 balance_after=user.wallet_points,
@@ -1558,7 +1559,7 @@ def paystack_webhook(request):
         data = event["data"]
         reference = data["reference"]
         amount = data["amount"] / 100
-        # ✅ handle successful payment
+        # âœ… handle successful payment
 
     return Response(status=200)
 
@@ -1586,7 +1587,7 @@ def bbc_datasync_webhook(request):
         return JsonResponse({"error": "Missing required parameters"}, status=400)
     
     
-    # ── Unsubscription operationIds ──
+    # â”€â”€ Unsubscription operationIds â”€â”€
     UNSUBSCRIBE_OPERATION_IDS = {
         'ACI', 'SCI', 'GCI', 'ACE', 'SCE', 'GCE', 'BCE', 
         'PCI', 'PCE', 'RD', 'YD', 'GD', 'PD', 'SAC', 'BCI'
@@ -1624,7 +1625,7 @@ def bbc_datasync_webhook(request):
                         game=unsub_game_slug
                     ).update(unsubscribed=True, date_unsubscribed=timezone.now())
 
-                    print(f"BBC UNSUBSCRIPTION PROCESSED: {normalized_phone} → {unsub_game_name}")
+                    print(f"BBC UNSUBSCRIPTION PROCESSED: {normalized_phone} â†’ {unsub_game_name}")
                     
                     # Record unsubscription event
                     from core.models import UnsubscriptionEvent
@@ -1650,7 +1651,7 @@ def bbc_datasync_webhook(request):
         return JsonResponse({"status": "unsubscription_processed"}, status=200)
     
 
-    # 3. Parse plan_id — handle fallback charge suffixes
+    # 3. Parse plan_id â€” handle fallback charge suffixes
     # Normal:   23410220000051598
     # Fallback: 23410220000051598_R_F_6_H (R/F=Renewal/First, P=Partial, 6=hours, H=Hours)
     base_plan_id = raw_plan_id
@@ -1661,7 +1662,7 @@ def bbc_datasync_webhook(request):
         parts = raw_plan_id.split('_')
         base_plan_id = parts[0]
         is_fallback = True
-        # Extract the hours value — numeric part before 'H'
+        # Extract the hours value â€” numeric part before 'H'
         for part in parts[1:]:
             if part.isdigit():
                 fallback_hours = part
@@ -1678,35 +1679,35 @@ def bbc_datasync_webhook(request):
     game_slug = plan_data["game_slug"]
     plan_type = plan_data["plan"]
 
-    # ── Determine actual charged amount ──
+    # â”€â”€ Determine actual charged amount â”€â”€
     # NOTE: MTN applies a free first-day trial for NaijaIQ and MathSolve.
     # operationId == 'SN' ("Subscriber New Activation") is the trial/signup
-    # event — no money has moved yet. Every other operationId in the
+    # event â€” no money has moved yet. Every other operationId in the
     # renewal/modification category (YR, PN, GR, RR, etc.) only occurs to a
     # subscriber who is already past that first activation, i.e. a real
     # charge has happened. This does NOT apply to games without the trial
-    # policy — only naijaiq/mathsolve get the free-trial treatment.
+    # policy â€” only naijaiq/mathsolve get the free-trial treatment.
     FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
     is_free_trial_event = (operation_id == "SN") and (game_slug in FREE_TRIAL_GAMES)
 
     if is_free_trial_event:
         amount_naira = 0
-        print(f"BBC FREE TRIAL: {bbc_phone} → {game_slug} Day-1 signup (SN), recording ₦0")
+        print(f"BBC FREE TRIAL: {bbc_phone} â†’ {game_slug} Day-1 signup (SN), recording â‚¦0")
     else:
-        # Read chargeAmount directly from BBC payload — most accurate source
+        # Read chargeAmount directly from BBC payload â€” most accurate source
         # Falls back to plan map + fallback suffix detection if not present
         charge_amount_raw = payload.get("chargeAmount")
         if charge_amount_raw:
             try:
                 amount_naira = int(float(charge_amount_raw))
                 if is_fallback:
-                    print(f"BBC FALLBACK: {fallback_hours}hrs → ₦{amount_naira} (plan={plan_type}, from chargeAmount)")
+                    print(f"BBC FALLBACK: {fallback_hours}hrs â†’ â‚¦{amount_naira} (plan={plan_type}, from chargeAmount)")
             except (ValueError, TypeError):
                 amount_naira = plan_data["amount"]
         elif is_fallback and fallback_hours:
             plan_fallback_map = FALLBACK_DURATION_MAP.get(plan_type, {})
             amount_naira = plan_fallback_map.get(fallback_hours, plan_data["amount"])
-            print(f"BBC FALLBACK: {fallback_hours}hrs → ₦{amount_naira} (plan={plan_type})")
+            print(f"BBC FALLBACK: {fallback_hours}hrs â†’ â‚¦{amount_naira} (plan={plan_type})")
         else:
             amount_naira = plan_data["amount"]
 
@@ -1719,7 +1720,7 @@ def bbc_datasync_webhook(request):
     # 5. IDEMPOTENCY CHECK
     sequence_no = str(payload.get("sequenceNo", ""))
 
-    # Check by sequenceNo first — catches delayed/duplicate webhooks regardless of user state
+    # Check by sequenceNo first â€” catches delayed/duplicate webhooks regardless of user state
     if sequence_no and Transaction.objects.filter(
         metadata__bbc_sequence_no=sequence_no
     ).exists():
@@ -1756,7 +1757,7 @@ def bbc_datasync_webhook(request):
             created_at=timezone.now(),
         )
 
-    # 7. ✅ CANCELLATION CHECK — don't resurrect a cancelled subscription
+    # 7. âœ… CANCELLATION CHECK â€” don't resurrect a cancelled subscription
     # Check if user cancelled AFTER their last subscription was created
     last_sub = Subscription.objects.filter(
         user=user
@@ -1797,7 +1798,8 @@ def bbc_datasync_webhook(request):
         expires_at=expires_at,
         operation_id=operation_id,
         bearer_id=payload.get("bearerId", ""),
-        ren_flag=payload.get("renFlag", "")
+        ren_flag=payload.get("renFlag", ""),
+        channel="BBC",
     )
 
     # 9. Credit wallet
@@ -1814,14 +1816,14 @@ def bbc_datasync_webhook(request):
 
     RewardHistory.objects.create(
         user=user,
-        description=f"MTN Airtime top-up ({plan_type.title()} plan - ₦{amount_naira})",
+        description=f"MTN Airtime top-up ({plan_type.title()} plan - â‚¦{amount_naira})",
         points_earned=rp_added,
         points_spent=0,
         balance_after=user.wallet_points,
     )
     
     
-    # ── Fire postback for BBC renewals if user came from a tracked click ──
+    # â”€â”€ Fire postback for BBC renewals if user came from a tracked click â”€â”€
     try:
         from ads.models import AdsClick
         from ads.views import fire_postback
@@ -1852,7 +1854,7 @@ def bbc_datasync_webhook(request):
                 fire_postback(ads_click)
                 print(f"BBC POSTBACK FIRED: click_id={ads_click.click_id}, new user")
             else:
-                    # Renewal — update existing record, don't fire postback
+                    # Renewal â€” update existing record, don't fire postback
                     ads_click.number_of_renewals += 1
                     ads_click.amount_paid += amount_naira  # running total of actual charges
                     # ads_click.amount_played = amount_naira  # latest charged amount
@@ -1862,7 +1864,7 @@ def bbc_datasync_webhook(request):
                         'number_of_renewals', 'amount_paid', 'amount_played',
                         'is_new_user', 'last_updated'
                     ])
-                    print(f"BBC RENEWAL RECORDED: click_id={ads_click.click_id}, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+                    print(f"BBC RENEWAL RECORDED: click_id={ads_click.click_id}, renewals={ads_click.number_of_renewals}, amount_played=â‚¦{amount_naira}, amount_paid=â‚¦{ads_click.amount_paid}")
         else:
             print(f"BBC POSTBACK: No tracked click found for {normalized_phone} ({plan_data['game_slug']}/{plan_type})")
 
@@ -1873,7 +1875,7 @@ def bbc_datasync_webhook(request):
 
     sub_type = "NEW" if operation_id == "SN" else "RENEWAL"
     bearer = payload.get("bearerId", "")
-    print(f"BBC SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, operationId={operation_id} ({sub_type}), bearer={bearer}")
+    print(f"BBC SUCCESS: {normalized_phone} â†’ {game_name} ({plan_type}), +{rp_added}pts, operationId={operation_id} ({sub_type}), bearer={bearer}")
     return JsonResponse({"status": "success"}, status=200)
 
 
@@ -1898,7 +1900,7 @@ def bbc_mo_sms_webhook(request):
         for user in users:
             Subscription.objects.filter(
                 user=user, is_active=True
-            ).update(is_active=False, is_cancelled=True)  # ← add is_cancelled=True
+            ).update(is_active=False, is_cancelled=True)  # â† add is_cancelled=True
         print(f"USSD CANCELLATION: {normalized_phone} cancelled via *305#")
         return JsonResponse({"status": "unsubscribed"}, status=200)
 
@@ -2063,18 +2065,18 @@ def evina_datasync_webhook(request):
             }
         )
 
-        # ── Free-trial detection ──
+        # â”€â”€ Free-trial detection â”€â”€
         # Same proxy used in the mFilterIt handlers: Evina's payload has no field
         # distinguishing trial vs real charge either, so "does this user already
         # have ANY Subscription for this game" identifies their very first-ever
-        # subscribe event — what MTN's free trial applies to for naijaiq/mathsolve.
+        # subscribe event â€” what MTN's free trial applies to for naijaiq/mathsolve.
         FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
         is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
         is_free_trial_event = is_first_ever_for_game and (game_slug_db in FREE_TRIAL_GAMES)
 
         if is_free_trial_event:
             amount_naira = 0
-            print(f"EVINA FREE TRIAL: {normalized_phone} → {game_slug_db} Day-1 signup, recording ₦0")
+            print(f"EVINA FREE TRIAL: {normalized_phone} â†’ {game_slug_db} Day-1 signup, recording â‚¦0")
         else:
             amount_naira = plan_info["amount"]
 
@@ -2096,8 +2098,8 @@ def evina_datasync_webhook(request):
                 balance_after=user.wallet_points,
             )
 
-        # ── BBC duplicate check ──
-        # BBC and Evina both fire for the same subscription — prevent double
+        # â”€â”€ BBC duplicate check â”€â”€
+        # BBC and Evina both fire for the same subscription â€” prevent double
         # crediting. Widened to a 48h window (not same-calendar-day) since BBC's
         # confirmation can land on either side of a midnight boundary.
         already_bbc = Transaction.objects.filter(
@@ -2109,11 +2111,11 @@ def evina_datasync_webhook(request):
         billing_recorded = False
 
         if already_bbc:
-            print(f"EVINA SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug_db}")
+            print(f"EVINA SKIPPED (BBC ALREADY RECORDED): {normalized_phone} â†’ {game_slug_db}")
             # Still record a zero-value channel marker so gateway/channel
             # breakdown charts correctly attribute this conversion to Evina
             # (the gateway the user actually checked out through), without
-            # duplicating wallet points or the Subscription/revenue row —
+            # duplicating wallet points or the Subscription/revenue row â€”
             # BBC already owns those for this conversion.
             Transaction.objects.create(
                 user=user,
@@ -2123,7 +2125,7 @@ def evina_datasync_webhook(request):
                 metadata={"evina_trx_id": trx_id, "deferred_to_bbc": True},
             )
         else:
-            # ── Cancellation check ──
+            # â”€â”€ Cancellation check â”€â”€
             last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
             if last_sub and last_sub.is_cancelled:
                 print(f"EVINA WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
@@ -2145,6 +2147,7 @@ def evina_datasync_webhook(request):
                 is_active=True,
                 is_cancelled=False,
                 expires_at=expires_at,
+                channel="Evina",
             )
 
             # Credit wallet
@@ -2161,7 +2164,7 @@ def evina_datasync_webhook(request):
 
             RewardHistory.objects.create(
                 user=user,
-                description=f"Evina MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                description=f"Evina MTN top-up ({plan_type.title()} plan - â‚¦{amount_naira})",
                 points_earned=rp_added,
                 points_spent=0,
                 balance_after=user.wallet_points,
@@ -2169,8 +2172,8 @@ def evina_datasync_webhook(request):
 
             billing_recorded = True
 
-        # ── Fire postback if this conversion came from a tracked click ──
-        # Runs regardless of billing_recorded — publishers get credited whether
+        # â”€â”€ Fire postback if this conversion came from a tracked click â”€â”€
+        # Runs regardless of billing_recorded â€” publishers get credited whether
         # it's a free trial, a real charge, or a charge BBC already recorded.
         # amount_naira is the correctly-determined real figure (0 for trial), so
         # ads-table revenue stays accurate either way.
@@ -2200,7 +2203,7 @@ def evina_datasync_webhook(request):
                 now = timezone.now()
 
                 if not ads_click.converted:
-                    # First time conversion — new user
+                    # First time conversion â€” new user
                     ads_click.converted          = True
                     ads_click.converted_at       = now
                     ads_click.phone_number       = normalized_phone
@@ -2218,7 +2221,7 @@ def evina_datasync_webhook(request):
                     fire_postback(ads_click)
                     print(f"EVINA POSTBACK FIRED: click_id={ads_click.click_id}, game={game_slug_db}, new user, renewals={ads_click.number_of_renewals}, amount_paid={ads_click.amount_paid}")
                 else:
-                    # Existing user — update renewals but don't fire postback
+                    # Existing user â€” update renewals but don't fire postback
                     ads_click.number_of_renewals += 1
                     ads_click.amount_paid += amount_naira  # running total of actual charges
                     # ads_click.amount_played = amount_naira  # latest charged amount
@@ -2228,7 +2231,7 @@ def evina_datasync_webhook(request):
                         'number_of_renewals', 'amount_paid', 'amount_played',
                         'is_new_user', 'last_updated'
                     ])
-                    print(f"EVINA POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+                    print(f"EVINA POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=â‚¦{amount_naira}, amount_paid=â‚¦{ads_click.amount_paid}")
             else:
                 print(f"EVINA POSTBACK: No tracked click found for {normalized_phone} ({game_slug_db}/{plan_type})")
 
@@ -2237,7 +2240,7 @@ def evina_datasync_webhook(request):
             import traceback
             traceback.print_exc()
 
-        print(f"EVINA SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        print(f"EVINA SUCCESS: {normalized_phone} â†’ {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
         return JsonResponse({"status": "success"}, status=200)
 
     except Exception as e:
@@ -2321,7 +2324,7 @@ def evina_success_redirect(request, game_slug):
 # ==========================================
 
 # Your universal traffic source identifier assigned by Evina/MTN
-# Confirm the exact string with Evina — this is what they registered for VASNET
+# Confirm the exact string with Evina â€” this is what they registered for VASNET
 EVINA_TRFSRC = "vasnet"
 
 # Per-game, per-plan Evina checkout URLs (as given by MTN after integration)
@@ -2379,7 +2382,7 @@ def evina_goto(request, game_slug, plan):
     # Unique transaction ID for this specific click
     trx_id = str(uuid.uuid4())
 
-    # Universal trfsrc — override only if explicitly passed (e.g. for per-channel tracking)
+    # Universal trfsrc â€” override only if explicitly passed (e.g. for per-channel tracking)
     trfsrc = request.GET.get('source', EVINA_TRFSRC)
 
     evina_url = f"{base_checkout_url}?trxId={trx_id}&trfsrc={trfsrc}"
@@ -2408,7 +2411,7 @@ def mtn_direct_login(request):
     print(f"--- AUTO-LOGIN --- Game: {game_slug} | MSISDN: {msisdn}")
     print(f"Headers: {dict(request.headers)}")
 
-    # No MSISDN detected — return a clear failure so frontend shows register form
+    # No MSISDN detected â€” return a clear failure so frontend shows register form
     if not msisdn:
         return Response(
             {"error": "No MSISDN detected", "show_register": True},
@@ -2467,7 +2470,7 @@ def mtn_direct_login(request):
     refresh = RefreshToken.for_user(user)
     access_token = str(refresh.access_token)
 
-    # ✅ Return JSON instead of redirect — frontend handles navigation
+    # âœ… Return JSON instead of redirect â€” frontend handles navigation
     return Response({
         "access": access_token,
         "user_id": user.id,
@@ -2502,7 +2505,7 @@ def mtn_service_entry(request, game_slug):
 
     if not msisdn:
         print(f"WARNING: No MSISDN found in params for {game_slug}")
-        # ✅ Mathsolve has no /register page — fall back to root
+        # âœ… Mathsolve has no /register page â€” fall back to root
         if game_slug == 'mathsolve':
             return redirect(f"{base_url}/?no_msisdn=1")
         return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
@@ -2560,7 +2563,7 @@ def mtn_service_entry(request, game_slug):
     refresh = RefreshToken.for_user(user)
     access_token = str(refresh.access_token)
 
-    # ✅ Mathsolve redirects to root, not /{game_slug}/categories
+    # âœ… Mathsolve redirects to root, not /{game_slug}/categories
     if game_slug == 'mathsolve':
         return redirect(
             f"{base_url}/?token={access_token}&user_id={user.id}"
@@ -2583,7 +2586,7 @@ def mathsolve_entry(request):
     )
 
     if not msisdn:
-        # Non-MTN visitor — send them to the app normally
+        # Non-MTN visitor â€” send them to the app normally
         return redirect('https://mathsolve.ng?no_msisdn=1')
 
     normalized_phone = normalize_bbc_phone(msisdn)
@@ -2713,7 +2716,7 @@ def scienlab_datasync_webhook(request):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     try:
-        # Log everything first — helps debug until we confirm their exact payload
+        # Log everything first â€” helps debug until we confirm their exact payload
         print(f"=== SCIENLAB WEBHOOK ===")
         print(f"Headers: {dict(request.headers)}")
         raw_body = request.body.decode('utf-8')
@@ -2726,7 +2729,7 @@ def scienlab_datasync_webhook(request):
             print(f"SCIENLAB NON-JSON BODY: {raw_body}")
             return JsonResponse({"status": "received"}, status=200)
 
-        # ── Extract fields (adjust keys once first real payload is seen) ──
+        # â”€â”€ Extract fields (adjust keys once first real payload is seen) â”€â”€
         # Common patterns across telco APIs:
         msisdn = (
             payload.get("msisdn") or
@@ -2756,7 +2759,7 @@ def scienlab_datasync_webhook(request):
 
         print(f"SCIENLAB EXTRACTED: msisdn={msisdn}, status={status}, service_id={service_id}, plan={plan_type_raw}")
 
-        # ── Only process successful subscriptions ──
+        # â”€â”€ Only process successful subscriptions â”€â”€
         success_values = ["success", "active", "0", "00", "successful", "1"]
         if str(status).lower() not in success_values:
             print(f"SCIENLAB: Ignoring non-success status: {status}")
@@ -2766,7 +2769,7 @@ def scienlab_datasync_webhook(request):
             print("SCIENLAB: No MSISDN in payload")
             return JsonResponse({"status": "received"}, status=200)
 
-        # ── Normalize plan type ──
+        # â”€â”€ Normalize plan type â”€â”€
         plan_type_raw = str(plan_type_raw).lower()
         if "week" in plan_type_raw or "bi" in plan_type_raw:
             plan_type = "weekly"
@@ -2775,7 +2778,7 @@ def scienlab_datasync_webhook(request):
         else:
             plan_type = "daily"
 
-        # ── Resolve game from service_id ──
+        # â”€â”€ Resolve game from service_id â”€â”€
         game_slug = None
         game_name = None
         for slug, config in SCIENLAB_CAMPAIGN_MAP.items():
@@ -2788,7 +2791,7 @@ def scienlab_datasync_webhook(request):
             print(f"SCIENLAB: Unknown service_id: {service_id}")
             return JsonResponse({"status": "received"}, status=200)
 
-        # ── Normalize phone ──
+        # â”€â”€ Normalize phone â”€â”€
         normalized_phone = normalize_bbc_phone(msisdn)
         game_obj = Game.objects.filter(name__iexact=game_name).first()
 
@@ -2796,7 +2799,7 @@ def scienlab_datasync_webhook(request):
             print(f"SCIENLAB: Game not found: {game_name}")
             return JsonResponse({"status": "received"}, status=200)
 
-        # ── Idempotency check ──
+        # â”€â”€ Idempotency check â”€â”€
         five_minutes_ago = timezone.now() - timedelta(minutes=5)
         recent_sub = Subscription.objects.filter(
             user__phone=normalized_phone,
@@ -2809,7 +2812,7 @@ def scienlab_datasync_webhook(request):
             print(f"SCIENLAB DUPLICATE IGNORED: {normalized_phone} already has {plan_type} sub for {game_name}")
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
-        # ── Find or create user ──
+        # â”€â”€ Find or create user â”€â”€
         user = User.objects.filter(phone=normalized_phone, current_game=game_obj).first()
 
         if not user:
@@ -2835,13 +2838,13 @@ def scienlab_datasync_webhook(request):
                 balance_after=user.wallet_points,
             )
 
-        # ── Cancellation check ──
+        # â”€â”€ Cancellation check â”€â”€
         last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
         if last_sub and last_sub.is_cancelled:
             print(f"SCIENLAB WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
             return JsonResponse({"status": "ignored", "reason": "User cancelled"}, status=200)
 
-        # ── Create subscription ──
+        # â”€â”€ Create subscription â”€â”€
         amount_map = {"daily": 100, "weekly": 200, "monthly": 500}
         amount_naira = amount_map.get(plan_type, 100)
         rp_added = amount_naira * 10
@@ -2862,13 +2865,9 @@ def scienlab_datasync_webhook(request):
             amount=amount_naira,
             is_active=True,
             is_cancelled=False,
-            expires_at=expires_at
+            expires_at=expires_at,
+            channel="Scienlab",
         )
-
-        user.wallet_points += rp_added
-        user.save(update_fields=["wallet_points"])
-
-        Transaction.objects.create(
             user=user,
             score=rp_added,
             difficulty=f"Scienlab MTN Top-up ({plan_type.title()})",
@@ -2877,7 +2876,7 @@ def scienlab_datasync_webhook(request):
 
         RewardHistory.objects.create(
             user=user,
-            description=f"Scienlab MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+            description=f"Scienlab MTN top-up ({plan_type.title()} plan - â‚¦{amount_naira})",
             points_earned=rp_added,
             points_spent=0,
             balance_after=user.wallet_points,
@@ -2922,7 +2921,7 @@ def scienlab_success_redirect(request, game_slug):
     base_url = game_domains.get(game_slug, 'https://skillupnaija.ng')
 
     if not msisdn:
-        # No MSISDN — user may be on WiFi or PC, send to register page
+        # No MSISDN â€” user may be on WiFi or PC, send to register page
         print(f"SCIENLAB REDIRECT: No MSISDN for {game_slug}, redirecting to register")
         return redirect(f"{base_url}/{game_slug}/register?no_msisdn=1")
 
@@ -2933,7 +2932,7 @@ def scienlab_success_redirect(request, game_slug):
     if not game_obj:
         return redirect(f"{base_url}/{game_slug}/register")
 
-    # Find or create user — don't wait for datasync webhook, it may not have fired yet
+    # Find or create user â€” don't wait for datasync webhook, it may not have fired yet
     unique_username = f"{normalized_phone}_{game_slug}"
     user, created = User.objects.get_or_create(
         phone=normalized_phone,
@@ -2964,7 +2963,7 @@ def scienlab_success_redirect(request, game_slug):
     refresh = RefreshToken.for_user(user)
     access_token = str(refresh.access_token)
 
-    print(f"SCIENLAB AUTO-LOGIN: {normalized_phone} → {game_slug}, user_id={user.id}, created={created}")
+    print(f"SCIENLAB AUTO-LOGIN: {normalized_phone} â†’ {game_slug}, user_id={user.id}, created={created}")
 
     return redirect(
         f"{base_url}/{game_slug}/register"
@@ -3017,7 +3016,7 @@ def mfilterit_datasync(request, game_slug):
         return JsonResponse({"error": "Method not allowed"}, status=405)
 
     try:
-        # Handle both GET and POST — mFilterIt switched to GET requests from July 24th
+        # Handle both GET and POST â€” mFilterIt switched to GET requests from July 24th
         if request.method == "GET":
             payload = request.GET.dict()
         else:
@@ -3034,7 +3033,7 @@ def mfilterit_datasync(request, game_slug):
         product_id  = str(payload.get('productID', ''))
         trx_id      = payload.get('trxId', '')
 
-        # ── Look up trfsrc from AdsClick record ──
+        # â”€â”€ Look up trfsrc from AdsClick record â”€â”€
         from ads.models import AdsClick
         # For mFilterIt, trfsrc comes directly from the payload
         trfsrc_used = payload.get('trfsrc', msisdn) or 'vasnet'
@@ -3062,7 +3061,7 @@ def mfilterit_datasync(request, game_slug):
             print(f"MFILTERIT: Game not found in DB: {game_name}")
             return JsonResponse({"status": "received"}, status=200)
 
-        # Idempotency check by trxId — same event delivered twice
+        # Idempotency check by trxId â€” same event delivered twice
         if Transaction.objects.filter(metadata__mfilterit_trx_id=trx_id).exists():
             print(f"MFILTERIT DUPLICATE IGNORED: trxId={trx_id}")
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
@@ -3079,18 +3078,18 @@ def mfilterit_datasync(request, game_slug):
             }
         )
 
-        # ── Free-trial detection ──
+        # â”€â”€ Free-trial detection â”€â”€
         # Same proxy as mfilterit_success: no field in this payload distinguishes
         # trial vs real charge, but "does this user already have ANY Subscription
         # for this game" reliably identifies their very first-ever subscribe event
-        # — which is what MTN's free trial applies to for naijaiq/mathsolve.
+        # â€” which is what MTN's free trial applies to for naijaiq/mathsolve.
         FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
         is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
         is_free_trial_event = is_first_ever_for_game and (game_slug_db in FREE_TRIAL_GAMES)
 
         if is_free_trial_event:
             amount_naira = 0
-            print(f"MFILTERIT DATASYNC FREE TRIAL: {normalized_phone} → {game_slug_db} Day-1 signup, recording ₦0")
+            print(f"MFILTERIT DATASYNC FREE TRIAL: {normalized_phone} â†’ {game_slug_db} Day-1 signup, recording â‚¦0")
         else:
             amount_naira = plan_info["amount"]
 
@@ -3109,10 +3108,10 @@ def mfilterit_datasync(request, game_slug):
             print(f"MFILTERIT DATASYNC: Already processed via success redirect for {normalized_phone}")
             return JsonResponse({"status": "duplicate_ignored"}, status=200)
 
-        # Cross-channel guard — BBC's datasync webhook is the authoritative billing
+        # Cross-channel guard â€” BBC's datasync webhook is the authoritative billing
         # source and fires for the same conversions mFilterIt does. If BBC already
         # recorded a real charge for this user+game recently, don't record revenue
-        # again here — but still continue on to fire postback below, since
+        # again here â€” but still continue on to fire postback below, since
         # publishers get credited for the conversion regardless of which channel
         # ended up recording the money.
         recent_bbc_charge = Transaction.objects.filter(
@@ -3139,8 +3138,8 @@ def mfilterit_datasync(request, game_slug):
             )
 
         if recent_bbc_charge:
-            print(f"MFILTERIT DATASYNC SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug_db}")
-            # Zero-value channel marker — see comment in evina_datasync_webhook
+            print(f"MFILTERIT DATASYNC SKIPPED (BBC ALREADY RECORDED): {normalized_phone} â†’ {game_slug_db}")
+            # Zero-value channel marker â€” see comment in evina_datasync_webhook
             Transaction.objects.create(
                 user=user,
                 score=0,
@@ -3149,7 +3148,7 @@ def mfilterit_datasync(request, game_slug):
                 metadata={"mfilterit_trx_id": trx_id, "deferred_to_bbc": True},
             )
         else:
-            # ── Cancellation check ──
+            # â”€â”€ Cancellation check â”€â”€
             last_sub = Subscription.objects.filter(user=user).order_by('-created_at').first()
             if last_sub and last_sub.is_cancelled:
                 print(f"MFILTERIT WEBHOOK IGNORED: {normalized_phone} cancelled their subscription for {game_name}. Skipping renewal.")
@@ -3171,6 +3170,7 @@ def mfilterit_datasync(request, game_slug):
                 is_active=True,
                 is_cancelled=False,
                 expires_at=expires_at,
+                channel="mFilterIt",
             )
 
             # Credit wallet
@@ -3187,7 +3187,7 @@ def mfilterit_datasync(request, game_slug):
 
             RewardHistory.objects.create(
                 user=user,
-                description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                description=f"mFilterIt MTN top-up ({plan_type.title()} plan - â‚¦{amount_naira})",
                 points_earned=rp_added,
                 points_spent=0,
                 balance_after=user.wallet_points,
@@ -3195,8 +3195,8 @@ def mfilterit_datasync(request, game_slug):
 
             billing_recorded = True
 
-        # ── Fire postback if this conversion came from a tracked click ──
-        # Runs regardless of billing_recorded — publishers get credited for the
+        # â”€â”€ Fire postback if this conversion came from a tracked click â”€â”€
+        # Runs regardless of billing_recorded â€” publishers get credited for the
         # conversion whether it's a free trial, a real charge, or a charge BBC
         # already recorded. amount_naira here is the correctly-determined real
         # figure (0 for trial), so ads-table revenue stays accurate either way.
@@ -3219,7 +3219,7 @@ def mfilterit_datasync(request, game_slug):
             if ads_click:
                 now_ts = timezone.now()
                 if not ads_click.converted:
-                    # First time conversion — new user
+                    # First time conversion â€” new user
                     ads_click.converted          = True
                     ads_click.converted_at       = now_ts
                     ads_click.phone_number       = normalized_phone
@@ -3238,7 +3238,7 @@ def mfilterit_datasync(request, game_slug):
                     fire_postback(ads_click)
                     print(f"MFILTERIT POSTBACK FIRED: click_id={ads_click.click_id}, game={game_slug_db}, new user, renewals=1, amount_paid={amount_naira}")
                 else:
-                    # Existing user — update renewals but don't fire postback
+                    # Existing user â€” update renewals but don't fire postback
                     ads_click.number_of_renewals += 1
                     ads_click.amount_paid += amount_naira  # running total of actual charges
                     # ads_click.amount_played = amount_naira  # latest charged amount
@@ -3248,7 +3248,7 @@ def mfilterit_datasync(request, game_slug):
                         'number_of_renewals', 'amount_paid', 'amount_played',
                         'is_new_user', 'last_updated'
                     ])
-                    print(f"MFILTERIT POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=₦{amount_naira}, amount_paid=₦{ads_click.amount_paid}")
+                    print(f"MFILTERIT POSTBACK SKIPPED: {normalized_phone} is existing user, renewals={ads_click.number_of_renewals}, amount_played=â‚¦{amount_naira}, amount_paid=â‚¦{ads_click.amount_paid}")
             else:
                 print(f"MFILTERIT POSTBACK: No tracked click found for {normalized_phone} ({game_slug_db}/{plan_type})")
 
@@ -3257,7 +3257,7 @@ def mfilterit_datasync(request, game_slug):
             import traceback
             traceback.print_exc()
 
-        print(f"MFILTERIT SUCCESS: {normalized_phone} → {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
+        print(f"MFILTERIT SUCCESS: {normalized_phone} â†’ {game_name} ({plan_type}), +{rp_added}pts, trfsrc={trfsrc_used}")
         return JsonResponse({"status": "success"}, status=200)
 
     except Exception as e:
@@ -3300,9 +3300,9 @@ def mfilterit_success(request, game_slug):
     print(f"MFILTERIT SUCCESS METHOD: {request.method}, content_type={request.content_type}")
     print(f"MFILTERIT SUCCESS HEADERS: {dict(request.headers)}")
     print(f"MFILTERIT SUCCESS PARAMS: {dict(request.GET)}")
-    # ── TEMP DEBUG: capture raw body too — docstring claims axios sends a
+    # â”€â”€ TEMP DEBUG: capture raw body too â€” docstring claims axios sends a
     # POST body with "full subscription details", but the code below only
-    # ever reads request.GET. Logging this to check if we're dropping data. ──
+    # ever reads request.GET. Logging this to check if we're dropping data. â”€â”€
     try:
         raw_body = request.body.decode('utf-8', errors='replace') if request.body else ''
     except Exception as e:
@@ -3310,18 +3310,18 @@ def mfilterit_success(request, game_slug):
     print(f"MFILTERIT SUCCESS RAW BODY: {raw_body}")
     print(f"MFILTERIT SUCCESS POST DICT: {dict(request.POST)}")
 
-    # ── Read payload params FIRST before creating any user ──
+    # â”€â”€ Read payload params FIRST before creating any user â”€â”€
     sdp_success = request.GET.get('sdp_success', 'false')
     product_id  = request.GET.get('subscriptionDescription', '')
     source      = request.GET.get('trfsrc', 'vasnet')
 
-    # ── Override game_slug from actual product ID BEFORE get_or_create ──
-    # mFilterIt routes all games to MathSolve success URL — fix it here
+    # â”€â”€ Override game_slug from actual product ID BEFORE get_or_create â”€â”€
+    # mFilterIt routes all games to MathSolve success URL â€” fix it here
     if product_id and BBC_PLAN_MAP.get(product_id):
         actual_plan_info = BBC_PLAN_MAP.get(product_id)
         actual_game_slug = actual_plan_info["game_slug"]
         if actual_game_slug != game_slug:
-            print(f"MFILTERIT SUCCESS GAME OVERRIDE: URL={game_slug} → actual={actual_game_slug} (productID={product_id})")
+            print(f"MFILTERIT SUCCESS GAME OVERRIDE: URL={game_slug} â†’ actual={actual_game_slug} (productID={product_id})")
             game_slug = actual_game_slug
             base_url = game_domains.get(game_slug, base_url)
 
@@ -3332,14 +3332,14 @@ def mfilterit_success(request, game_slug):
     # Normalize phone
     normalized_phone = normalize_bbc_phone(msisdn)
 
-    # ── Resolve correct game object after override ──
+    # â”€â”€ Resolve correct game object after override â”€â”€
     game_name_in_db = GAME_ALIASES.get(game_slug, game_slug)
     game_obj = Game.objects.filter(name__iexact=game_name_in_db).first()
 
     if not game_obj:
         return redirect(f"{base_url}/{game_slug}/register")
 
-    # ── Now get_or_create under the CORRECT game ──
+    # â”€â”€ Now get_or_create under the CORRECT game â”€â”€
     unique_username = f"{normalized_phone}_{game_slug}"
     user, created = User.objects.get_or_create(
         phone=normalized_phone,
@@ -3366,7 +3366,7 @@ def mfilterit_success(request, game_slug):
             balance_after=user.wallet_points,
         )
 
-    # ── Process subscription ──
+    # â”€â”€ Process subscription â”€â”€
     try:
         if sdp_success == 'true' and product_id:
             plan_info = BBC_PLAN_MAP.get(product_id)
@@ -3375,35 +3375,35 @@ def mfilterit_success(request, game_slug):
                 plan_type = plan_info["plan"]
                 now       = timezone.now()
 
-                # ── Free-trial detection ──
+                # â”€â”€ Free-trial detection â”€â”€
                 # mFilterIt's payload has no field telling us trial vs real charge
                 # (unlike BBC's operationId). But since each User row is scoped to
                 # one game (unique on phone+current_game), "does this user already
                 # have ANY Subscription for this game" is a reliable proxy for
-                # "is this their very first-ever subscribe event" — which is exactly
+                # "is this their very first-ever subscribe event" â€” which is exactly
                 # what MTN's free trial applies to for naijaiq/mathsolve. This
                 # mirrors BBC's operationId=='SN' logic so free trials get recorded
-                # as ₦0 no matter which channel's webhook happens to arrive first.
+                # as â‚¦0 no matter which channel's webhook happens to arrive first.
                 FREE_TRIAL_GAMES = {"naijaiq", "mathsolve"}
                 is_first_ever_for_game = not Subscription.objects.filter(user=user).exists()
                 is_free_trial_event = is_first_ever_for_game and (game_slug in FREE_TRIAL_GAMES)
 
                 if is_free_trial_event:
                     amount_naira = 0
-                    print(f"MFILTERIT FREE TRIAL: {normalized_phone} → {game_slug} Day-1 signup, recording ₦0")
+                    print(f"MFILTERIT FREE TRIAL: {normalized_phone} â†’ {game_slug} Day-1 signup, recording â‚¦0")
                 else:
                     amount_naira = plan_info["amount"]
 
                 rp_added = amount_naira * 10
 
-                # Idempotency — avoid double crediting from mFilterIt itself, same day
+                # Idempotency â€” avoid double crediting from mFilterIt itself, same day
                 already_processed = Transaction.objects.filter(
                     user=user,
                     difficulty__icontains="mFilterIt MTN Top-up",
                     created_at__date=now.date()
                 ).exists()
 
-                # Cross-channel guard — BBC's datasync webhook is the authoritative
+                # Cross-channel guard â€” BBC's datasync webhook is the authoritative
                 # billing source and fires for the same conversions mFilterIt does.
                 # If BBC already recorded a real charge for this user+game recently,
                 # don't record revenue again here. Window is 48h (not same-calendar-
@@ -3419,8 +3419,8 @@ def mfilterit_success(request, game_slug):
                 if already_processed:
                     print(f"MFILTERIT SUCCESS DUPLICATE: {normalized_phone} already processed today")
                 elif recent_bbc_charge:
-                    print(f"MFILTERIT SUCCESS SKIPPED (BBC ALREADY RECORDED): {normalized_phone} → {game_slug}")
-                    # Zero-value channel marker — see comment in evina_datasync_webhook
+                    print(f"MFILTERIT SUCCESS SKIPPED (BBC ALREADY RECORDED): {normalized_phone} â†’ {game_slug}")
+                    # Zero-value channel marker â€” see comment in evina_datasync_webhook
                     Transaction.objects.create(
                         user=user,
                         score=0,
@@ -3455,6 +3455,7 @@ def mfilterit_success(request, game_slug):
                             is_active=True,
                             is_cancelled=False,
                             expires_at=expires_at,
+                            channel="mFilterIt",
                         )
 
                         # Credit wallet
@@ -3471,20 +3472,20 @@ def mfilterit_success(request, game_slug):
 
                         RewardHistory.objects.create(
                             user=user,
-                            description=f"mFilterIt MTN top-up ({plan_type.title()} plan - ₦{amount_naira})",
+                            description=f"mFilterIt MTN top-up ({plan_type.title()} plan - â‚¦{amount_naira})",
                             points_earned=rp_added,
                             points_spent=0,
                             balance_after=user.wallet_points,
                         )
 
                         billing_recorded = True
-                        print(f"MFILTERIT SUCCESS PROCESSED: {normalized_phone} → {game_slug} ({plan_type}), +{rp_added}pts")
+                        print(f"MFILTERIT SUCCESS PROCESSED: {normalized_phone} â†’ {game_slug} ({plan_type}), +{rp_added}pts")
 
-                # ── Fire postback — independent of the billing/dedup outcome above.
+                # â”€â”€ Fire postback â€” independent of the billing/dedup outcome above.
                 # Publishers get credited for the conversion whether it's a free
                 # trial day or a real charge, and regardless of which channel ended
                 # up recording the revenue. Traffic-control suppression inside
-                # fire_postback() is unaffected. ──
+                # fire_postback() is unaffected. â”€â”€
                 ads_click = AdsClick.objects.filter(
                     phone_number__in=[normalized_phone, msisdn],
                     game=game_slug,
@@ -3515,7 +3516,7 @@ def mfilterit_success(request, game_slug):
                             'is_new_user', 'game_type', 'last_updated'
                         ])
                         fire_postback(ads_click)
-                        print(f"MFILTERIT SUCCESS POSTBACK FIRED: {normalized_phone} → {game_slug}")
+                        print(f"MFILTERIT SUCCESS POSTBACK FIRED: {normalized_phone} â†’ {game_slug}")
                     elif billing_recorded:
                         ads_click.number_of_renewals += 1
                         ads_click.amount_paid += amount_naira
@@ -3525,7 +3526,7 @@ def mfilterit_success(request, game_slug):
                             'number_of_renewals', 'amount_paid',
                             'is_new_user', 'last_updated'
                         ])
-                        print(f"MFILTERIT SUCCESS RENEWAL: {normalized_phone} → {game_slug}, renewals={ads_click.number_of_renewals}")
+                        print(f"MFILTERIT SUCCESS RENEWAL: {normalized_phone} â†’ {game_slug}, renewals={ads_click.number_of_renewals}")
                     else:
                         print(f"MFILTERIT SUCCESS: conversion already tracked, no new billing recorded for {normalized_phone}")
                 else:
@@ -3546,7 +3547,7 @@ def mfilterit_success(request, game_slug):
 
     frontend_url = f"{base_url}/{game_slug}/register?token={access_token}&user_id={user.id}&fresh=true"
 
-    print(f"MFILTERIT AUTO-LOGIN: {normalized_phone} → {game_slug}, user_id={user.id}, created={created}")
+    print(f"MFILTERIT AUTO-LOGIN: {normalized_phone} â†’ {game_slug}, user_id={user.id}, created={created}")
     return redirect(frontend_url)
 
 
@@ -3628,7 +3629,7 @@ def mfilterit_goto(request, game_slug, plan):
     trfsrc = raw_source if raw_source and raw_source != 'UNKNOWN' else MFILTERIT_TRFSRC
     mfilterit_url = f"{base_checkout_url}?trfsrc={trfsrc}"
 
-    # ── Record the click ──
+    # â”€â”€ Record the click â”€â”€
     click_id = request.GET.get('click_id', '')
     if not click_id:
         click_id = f"AUTO_{uuid.uuid4().hex[:12]}"
