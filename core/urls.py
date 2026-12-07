@@ -33,7 +33,6 @@ router.register(r"messages", ContactMessageViewSet, basename="messages")
 
 
 urlpatterns = [
-    path('django-admin/', admin.site.urls),
     path('', include(router.urls)),
     path('signup/', views.signup, name='signup'),
     path('login/', views.login, name='login'),

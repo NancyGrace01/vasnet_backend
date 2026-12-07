@@ -6,7 +6,7 @@ from core.api_admin_kpis import AdminKPIsView
 
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
+    # path('admin/', admin.site.urls),  # replaced by django-admin/ below (via core/urls.py)
     path('django-admin/', admin.site.urls),
     path('api/', include('core.urls')),
     path("api/admin-kpis/", AdminKPIsView.as_view(), name="admin-kpis"),

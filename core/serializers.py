@@ -199,7 +199,11 @@ class ContactMessageSerializer(serializers.ModelSerializer):
 class LeaderboardUserSerializer(serializers.ModelSerializer):
     weekly_points = serializers.IntegerField(read_only=True)
     monthly_points = serializers.IntegerField(read_only=True)
-    total_points = serializers.IntegerField(read_only=True)
+    recent_points = serializers.IntegerField(read_only=True)
+    total_points = serializers.IntegerField(
+        source="computed_total_points",
+        read_only=True
+    )
 
     class Meta:
         model = User
@@ -209,5 +213,6 @@ class LeaderboardUserSerializer(serializers.ModelSerializer):
             "weekly_points",
             "monthly_points",
             "total_points",
+            "recent_points",
         ]
 

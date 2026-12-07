@@ -38,6 +38,8 @@ from django.utils.decorators import method_decorator
 # 🔄 GAME NAME ALIASES (frontend → actual name in DB)
 GAME_ALIASES = {
     "skillup": "SkillUp Naija",
+    "skill-up": "SkillUp Naija",
+    "skill up": "SkillUp Naija",
     "goalfest": "GoalFest",
     "naijaiq": "NaijaIQ",
     "mathsolve": "Math Solve",
@@ -1536,10 +1538,10 @@ class SubscriptionViewSet(viewsets.ViewSet):
             
         
         
-@csrf_exempt
+@api_view(["POST"])
 @permission_classes([AllowAny])
 @authentication_classes([])
-@api_view(["POST"])
+@csrf_exempt
 def paystack_webhook(request):
     payload = request.body
     signature = request.headers.get("X-Paystack-Signature")
