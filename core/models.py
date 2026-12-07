@@ -212,7 +212,8 @@ class Subscription(models.Model):
     bearer_id    = models.CharField(max_length=50, blank=True, null=True)
     ren_flag     = models.CharField(max_length=1, blank=True, null=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
-
+    channel      = models.CharField(max_length=20, blank=True, default="")
+    payment_reference = models.CharField(max_length=100, blank=True, null=True, unique=True)
     def __str__(self):
         return f"{self.user.username} - {self.plan_type} ({'Active' if self.is_active else 'Inactive'})"
 
@@ -312,6 +313,34 @@ class UnsubscriptionEvent(models.Model):
 
     def __str__(self):
         return f"{self.phone} → {self.game_slug} ({self.unsubscribed_at.date()})"
+
+
+# -----------------------------
+# 13. Webhook Event Audit
+# -----------------------------
+class WebhookEvent(models.Model):
+    CHANNEL_CHOICES = [
+        ("BBC",       "BBC (MTN datasync)"),
+        ("SMS",       "BBC MO SMS"),
+        ("Evina",     "Evina"),
+        ("mFilterIt", "mFilterIt"),
+        ("Scienlab",  "Scienlab"),
+        ("Paystack",  "Paystack"),
+    ]
+    channel      = models.CharField(max_length=20, choices=CHANNEL_CHOICES)
+    payload      = models.JSONField()
+    received_at  = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    outcome      = models.CharField(max_length=50, blank=True, default="received")
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['channel', 'outcome'], name='core_webhoo_channel_96b930_idx'),
+        ]
+        ordering = ['-received_at']
+
+    def __str__(self):
+        return f"{self.channel} — {self.outcome} ({self.received_at:%Y-%m-%d %H:%M})"
 
 
 
