@@ -18,21 +18,21 @@ from core.models import Subscription, Transaction, User
 
 BBC_PLAN_MAP = {
     # Math Solve
-    "23410220000051582": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "daily",   "amount": 100},
-    "23410220000051583": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "weekly",  "amount": 200},
-    "23410220000051584": {"game": "Math Solve", "game_slug": "mathsolve", "plan": "monthly", "amount": 500},
+    "23410220000051582": {"game": "Math Solve",    "game_slug": "mathsolve", "plan": "daily",   "amount": 100},
+    "23410220000051583": {"game": "Math Solve",    "game_slug": "mathsolve", "plan": "weekly",  "amount": 200},
+    "23410220000051584": {"game": "Math Solve",    "game_slug": "mathsolve", "plan": "monthly", "amount": 500},
     # NaijaIQ
-    "23410220000051589": {"game": "NaijaIQ",    "game_slug": "naijaiq",  "plan": "daily",   "amount": 100},
-    "23410220000051590": {"game": "NaijaIQ",    "game_slug": "naijaiq",  "plan": "weekly",  "amount": 200},
-    "23410220000051591": {"game": "NaijaIQ",    "game_slug": "naijaiq",  "plan": "monthly", "amount": 500},
+    "23410220000051589": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "daily",   "amount": 100},
+    "23410220000051590": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "weekly",  "amount": 200},
+    "23410220000051591": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "monthly", "amount": 500},
     # SkillUp Naija
-    "23410220000051598": {"game": "SkillUp Naija", "game_slug": "skillup", "plan": "daily",   "amount": 100},
-    "23410220000051599": {"game": "SkillUp Naija", "game_slug": "skillup", "plan": "weekly",  "amount": 200},
-    "23410220000051600": {"game": "SkillUp Naija", "game_slug": "skillup", "plan": "monthly", "amount": 500},
+    "23410220000051598": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "daily",   "amount": 100},
+    "23410220000051599": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "weekly",  "amount": 200},
+    "23410220000051600": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "monthly", "amount": 500},
     # GoalFest
-    "23410220000051627": {"game": "GoalFest", "game_slug": "goalfest", "plan": "daily",   "amount": 100},
-    "23410220000051628": {"game": "GoalFest", "game_slug": "goalfest", "plan": "weekly",  "amount": 200},
-    "23410220000051629": {"game": "GoalFest", "game_slug": "goalfest", "plan": "monthly", "amount": 500},
+    "23410220000051627": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "daily",   "amount": 100},
+    "23410220000051628": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "weekly",  "amount": 200},
+    "23410220000051629": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "monthly", "amount": 500},
 }
 
 FALLBACK_DURATION_MAP = {
@@ -176,7 +176,7 @@ class Command(BaseCommand):
             # 7. Look up user
             user = User.objects.filter(
                 phone=normalized_phone,
-                current_game__name=game_name,
+                current_game__name__iexact=game_name,
             ).first()
             if user is None:
                 self.stderr.write(
