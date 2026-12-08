@@ -133,11 +133,12 @@ class Command(BaseCommand):
                 counters["unsubscribe_op"] += 1
                 continue
 
-            # 4. Resolve plan — handle _R_F_6_H fallback suffix
+            # 4. Resolve plan — handle _R_F_<N>_H fallback suffix
             applied_plan_raw = payload.get("appliedPlan", "")
-            fallback_suffix = "_R_F_6_H"
-            is_fallback = applied_plan_raw.endswith(fallback_suffix)
-            applied_plan = applied_plan_raw[: -len(fallback_suffix)] if is_fallback else applied_plan_raw
+            fallback_match = re.search(r"_R_F_(\d+)_H$", applied_plan_raw)
+            is_fallback = bool(fallback_match)
+            fallback_hours = fallback_match.group(1) if is_fallback else None
+            applied_plan = applied_plan_raw[:fallback_match.start()] if is_fallback else applied_plan_raw
 
             # 5. Skip unknown plans
             plan_info = BBC_PLAN_MAP.get(applied_plan)
@@ -155,7 +156,8 @@ class Command(BaseCommand):
 
             if is_fallback:
                 fallback_amounts = FALLBACK_DURATION_MAP.get(plan_type, {})
-                amount = fallback_amounts.get(validity_days_str, charge_amount)
+                # Use fallback_hours from the plan suffix first, then validity_days_str
+                amount = fallback_amounts.get(fallback_hours, fallback_amounts.get(validity_days_str, charge_amount))
             else:
                 amount = charge_amount
 
