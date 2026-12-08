@@ -22,41 +22,23 @@ BBC_PLAN_MAP = {
     "23410220000051583": {"game": "Math Solve",    "game_slug": "mathsolve", "plan": "weekly",  "amount": 200},
     "23410220000051584": {"game": "Math Solve",    "game_slug": "mathsolve", "plan": "monthly", "amount": 500},
     # NaijaIQ
-    "23410220000051589": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "daily",   "amount": 100},
-    "23410220000051590": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "weekly",  "amount": 200},
-    "23410220000051591": {"game": "NAIJAIQ",       "game_slug": "naijaiq",  "plan": "monthly", "amount": 500},
+    "23410220000051589": {"game": "NAIJAIQ",       "game_slug": "naijaiq",   "plan": "daily",   "amount": 100},
+    "23410220000051590": {"game": "NAIJAIQ",       "game_slug": "naijaiq",   "plan": "weekly",  "amount": 200},
+    "23410220000051591": {"game": "NAIJAIQ",       "game_slug": "naijaiq",   "plan": "monthly", "amount": 500},
     # SkillUp Naija
-    "23410220000051598": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "daily",   "amount": 100},
-    "23410220000051599": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "weekly",  "amount": 200},
-    "23410220000051600": {"game": "SkillUp Naija", "game_slug": "skillup",  "plan": "monthly", "amount": 500},
+    "23410220000051598": {"game": "SkillUp Naija", "game_slug": "skillup",   "plan": "daily",   "amount": 100},
+    "23410220000051599": {"game": "SkillUp Naija", "game_slug": "skillup",   "plan": "weekly",  "amount": 200},
+    "23410220000051600": {"game": "SkillUp Naija", "game_slug": "skillup",   "plan": "monthly", "amount": 500},
     # GoalFest
-    "23410220000051627": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "daily",   "amount": 100},
-    "23410220000051628": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "weekly",  "amount": 200},
-    "23410220000051629": {"game": "GOALFEST",      "game_slug": "goalfest", "plan": "monthly", "amount": 500},
+    "23410220000051627": {"game": "GOALFEST",      "game_slug": "goalfest",  "plan": "daily",   "amount": 100},
+    "23410220000051628": {"game": "GOALFEST",      "game_slug": "goalfest",  "plan": "weekly",  "amount": 200},
+    "23410220000051629": {"game": "GOALFEST",      "game_slug": "goalfest",  "plan": "monthly", "amount": 500},
 }
 
 FALLBACK_DURATION_MAP = {
-    "daily": {
-        "18": 75,
-        "12": 50,
-        "6":  30,
-    },
-    "weekly": {
-        "96": 150,
-        "24": 100,
-        "18": 75,
-        "12": 50,
-        "6":  30,
-    },
-    "monthly": {
-        "240": 250,
-        "168": 200,
-        "96":  150,
-        "24":  100,
-        "18":  75,
-        "12":  50,
-        "6":   30,
-    },
+    "daily":   {"18": 75, "12": 50, "6": 30},
+    "weekly":  {"96": 150, "24": 100, "18": 75, "12": 50, "6": 30},
+    "monthly": {"240": 250, "168": 200, "96": 150, "24": 100, "18": 75, "12": 50, "6": 30},
 }
 
 UNSUBSCRIBE_OPS = {"ACI", "SCI", "GCI", "ACO", "SCO", "GCO", "ACU", "SCU", "GCU"}
@@ -107,6 +89,31 @@ class Command(BaseCommand):
             self.stderr.write(self.style.ERROR(f"Cannot open log file: {exc}"))
             return
 
+        # --- Preload all lookups into memory for speed ---
+        self.stdout.write("Preloading users...")
+        user_map = {}
+        for u in User.objects.select_related("current_game").iterator():
+            if u.phone and u.current_game:
+                key = (u.phone, u.current_game.name.upper())
+                user_map[key] = u
+        self.stdout.write(f"Loaded {len(user_map)} user-game pairs.")
+
+        self.stdout.write("Preloading existing sequence numbers...")
+        existing_seqs = set()
+        for txn in Transaction.objects.filter(metadata__has_key="bbc_sequence_no").iterator():
+            seq = txn.metadata.get("bbc_sequence_no")
+            if seq:
+                existing_seqs.add(str(seq))
+        self.stdout.write(f"Loaded {len(existing_seqs)} existing sequence numbers.")
+
+        self.stdout.write("Preloading existing subscriptions...")
+        existing_subs = set()
+        for sub in Subscription.objects.values("user_id", "created_at", "amount").iterator():
+            existing_subs.add((sub["user_id"], sub["created_at"].date(), sub["amount"]))
+        self.stdout.write(f"Loaded {len(existing_subs)} existing subscriptions.")
+
+        self.stdout.write("Processing log lines...")
+
         for line in lines:
             match = LINE_RE.match(line.strip())
             if not match:
@@ -118,7 +125,7 @@ class Command(BaseCommand):
             try:
                 payload = ast.literal_eval(dict_str)
             except (ValueError, SyntaxError) as exc:
-                self.stderr.write(f"  Could not parse payload on line: {line[:120]!r} — {exc}")
+                self.stderr.write(f"  Could not parse payload: {exc}")
                 counters["bad_result"] += 1
                 continue
 
@@ -133,74 +140,56 @@ class Command(BaseCommand):
                 counters["unsubscribe_op"] += 1
                 continue
 
-            # 4. Resolve plan — handle _R_F_<N>_H fallback suffix
+            # 3. Resolve plan — handle _R_F_<N>_H fallback suffix
             applied_plan_raw = payload.get("appliedPlan", "")
             fallback_match = re.search(r"_R_F_(\d+)_H$", applied_plan_raw)
             is_fallback = bool(fallback_match)
             fallback_hours = fallback_match.group(1) if is_fallback else None
             applied_plan = applied_plan_raw[:fallback_match.start()] if is_fallback else applied_plan_raw
 
-            # 5. Skip unknown plans
             plan_info = BBC_PLAN_MAP.get(applied_plan)
             if plan_info is None:
-                self.stderr.write(f"  Unknown appliedPlan {applied_plan_raw!r} — skipping")
                 counters["unknown_plan"] += 1
                 continue
 
             game_name = plan_info["game"]
             plan_type = plan_info["plan"]
 
-            # 10. Calculate amount
+            # 4. Calculate amount
             charge_amount = int(float(payload.get("chargeAmount", "0")))
             validity_days_str = payload.get("validityDays", "1")
 
             if is_fallback:
                 fallback_amounts = FALLBACK_DURATION_MAP.get(plan_type, {})
-                # Use fallback_hours from the plan suffix first, then validity_days_str
                 amount = fallback_amounts.get(fallback_hours, fallback_amounts.get(validity_days_str, charge_amount))
             else:
                 amount = charge_amount
 
-            # 3. Skip free-trial / zero-amount SN ops
             if amount == 0:
                 counters["unsubscribe_op"] += 1
                 continue
 
-            # 6. Normalize phone: 234XXXXXXXXXX → 0XXXXXXXXX
+            # 5. Normalize phone
             calling_party = payload.get("callingParty", "")
-            if calling_party.startswith("234"):
-                normalized_phone = "0" + calling_party[3:]
-            else:
-                normalized_phone = calling_party
+            normalized_phone = "0" + calling_party[3:] if calling_party.startswith("234") else calling_party
 
-            # 7. Look up user
-            user = User.objects.filter(
-                phone=normalized_phone,
-                current_game__name__iexact=game_name,
-            ).first()
+            # 6. Look up user from preloaded map
+            user = user_map.get((normalized_phone, game_name.upper()))
             if user is None:
-                self.stderr.write(
-                    f"  User not found: phone={normalized_phone!r}, game={game_name!r} — skipping"
-                )
                 counters["user_not_found"] += 1
                 continue
 
-            # Parse log timestamp (naive → make aware)
+            # 7. Parse timestamp
             log_timestamp_naive = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
             log_timestamp = timezone.make_aware(log_timestamp_naive)
-
             sequence_no = payload.get("sequenceNo", "")
 
-            # 8. Idempotency checks
-            if Transaction.objects.filter(metadata__bbc_sequence_no=sequence_no).exists():
+            # 8. Idempotency checks (in-memory)
+            if str(sequence_no) in existing_seqs:
                 counters["already_exists"] += 1
                 continue
 
-            if Subscription.objects.filter(
-                user=user,
-                created_at__date=log_timestamp.date(),
-                amount=amount,
-            ).exists():
+            if (user.pk, log_timestamp.date(), amount) in existing_subs:
                 counters["already_exists"] += 1
                 continue
 
@@ -211,12 +200,13 @@ class Command(BaseCommand):
             except ValueError:
                 validity_value = 1
 
-            if validity_type == "HH":
-                expires_at = log_timestamp + timedelta(hours=validity_value)
-            else:
-                expires_at = log_timestamp + timedelta(days=validity_value)
+            expires_at = (
+                log_timestamp + timedelta(hours=validity_value)
+                if validity_type == "HH"
+                else log_timestamp + timedelta(days=validity_value)
+            )
 
-            # 11. Wallet points
+            # 10. Wallet points
             rp_added = {100: 100, 200: 200, 500: 500}.get(amount, amount)
 
             if dry_run:
@@ -226,10 +216,11 @@ class Command(BaseCommand):
                     f"rp={rp_added}, ts={log_timestamp}, seq={sequence_no!r}"
                 )
                 counters["inserted"] += 1
+                existing_seqs.add(str(sequence_no))
+                existing_subs.add((user.pk, log_timestamp.date(), amount))
                 continue
 
-            # 12. Create Subscription
-            # created_at is auto_now_add — override via update after creation
+            # 11. Create Subscription
             sub = Subscription.objects.create(
                 user=user,
                 plan_type=plan_type,
@@ -244,8 +235,7 @@ class Command(BaseCommand):
             )
             Subscription.objects.filter(pk=sub.pk).update(created_at=log_timestamp)
 
-            # 13. Create Transaction
-            # created_at is auto_now_add — override via update after creation
+            # 12. Create Transaction
             txn = Transaction.objects.create(
                 user=user,
                 game=game_name,
@@ -256,10 +246,12 @@ class Command(BaseCommand):
             )
             Transaction.objects.filter(pk=txn.pk).update(created_at=log_timestamp)
 
-            # 14. Wallet update
+            # 13. Wallet update
             user.wallet_points = (user.wallet_points or 0) + rp_added
             user.save(update_fields=["wallet_points"])
 
+            existing_seqs.add(str(sequence_no))
+            existing_subs.add((user.pk, log_timestamp.date(), amount))
             counters["inserted"] += 1
 
         self.stdout.write("\n=== BBC Subscription Recovery Summary ===")
@@ -269,5 +261,5 @@ class Command(BaseCommand):
         self.stdout.write(f"Skipped (unknown plan):    {counters['unknown_plan']}")
         self.stdout.write(f"Skipped (user not found):  {counters['user_not_found']}")
         self.stdout.write(f"Skipped (already exists):  {counters['already_exists']}")
-        self.stdout.write(f"Inserted:                  {counters['inserted']}")
+        self.stdout.write(f"{'Would insert' if dry_run else 'Inserted'}:                  {counters['inserted']}")
         self.stdout.write(f"Dry run mode:              {dry_run}")
